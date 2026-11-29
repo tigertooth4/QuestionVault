@@ -4,7 +4,10 @@
 use crate::model::*;
 use crate::tokenize;
 use anyhow::Result;
-use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
+use rusqlite::{
+    params, params_from_iter, types::Value, Connection, OptionalExtension, Row, Transaction,
+    TransactionBehavior,
+};
 use std::path::Path;
 
 pub struct IndexDb {
@@ -53,6 +56,29 @@ impl IndexDb {
                 name TEXT PRIMARY KEY,
                 created TEXT NOT NULL DEFAULT (datetime('now','localtime'))
             );
+            CREATE TABLE IF NOT EXISTS index_revision(
+                id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO index_revision(id, revision) VALUES(1, 0);
+            CREATE TRIGGER IF NOT EXISTS questions_revision_insert AFTER INSERT ON questions BEGIN
+                UPDATE index_revision SET revision = revision + 1 WHERE id = 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS questions_revision_delete AFTER DELETE ON questions BEGIN
+                UPDATE index_revision SET revision = revision + 1 WHERE id = 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS questions_revision_update
+            AFTER UPDATE OF id, relpath, content ON questions BEGIN
+                UPDATE index_revision SET revision = revision + 1 WHERE id = 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS embeddings_revision_insert AFTER INSERT ON embeddings BEGIN
+                UPDATE index_revision SET revision = revision + 1 WHERE id = 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS embeddings_revision_delete AFTER DELETE ON embeddings BEGIN
+                UPDATE index_revision SET revision = revision + 1 WHERE id = 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS embeddings_revision_update AFTER UPDATE ON embeddings BEGIN
+                UPDATE index_revision SET revision = revision + 1 WHERE id = 1;
+            END;
             ",
         )?;
         // 增量列（v0.15.0 source_detail）：老库补列
@@ -82,6 +108,19 @@ impl IndexDb {
                 self.conn
                     .execute("ALTER TABLE embeddings ADD COLUMN etext TEXT", [])?;
             }
+            for (name, sql) in [
+                ("content_hash", "TEXT"),
+                ("clean_version", "INTEGER"),
+                ("config_key", "TEXT"),
+                ("dimensions", "INTEGER"),
+            ] {
+                if !cols.iter().any(|c| c == name) {
+                    self.conn.execute(
+                        &format!("ALTER TABLE embeddings ADD COLUMN {name} {sql}"),
+                        [],
+                    )?;
+                }
+            }
         }
         // 嵌入格式 v3（v0.41.0）：embedding 输入从"字符签名"改为"规范化 LaTeX"，
         // v0.27.3 的本地 sig 重算（user_version 2）随之作废。旧向量与新查询向量
@@ -90,9 +129,9 @@ impl IndexDb {
         let sig_ver: i32 = self
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if sig_ver < 3 {
+        if sig_ver < 4 {
             self.conn.execute("DELETE FROM embeddings", [])?;
-            self.conn.pragma_update(None, "user_version", 3)?;
+            self.conn.pragma_update(None, "user_version", 4)?;
         }
         // 增量列（v0.24.3 answer_len）：答案小节字符数（0=无答案），老库按内容回填
         if !cols.iter().any(|c| c == "answer_len") {
@@ -108,6 +147,13 @@ impl IndexDb {
             )?;
         }
         Ok(())
+    }
+
+    pub(crate) fn clone_connection(&self) -> Result<Self> {
+        let path: String = self
+            .conn
+            .query_row("PRAGMA database_list", [], |r| r.get(2))?;
+        Self::open(Path::new(&path))
     }
 
     // ---------- 题目写入 ----------
@@ -138,6 +184,12 @@ impl IndexDb {
         self.conn.execute(
             "INSERT INTO questions_fts(id, text) VALUES(?1, ?2)",
             params![m.id, tokenize::index_text(&doc.body)],
+        )?;
+        let hash = embedding_content_hash(&doc.body);
+        self.conn.execute(
+            "DELETE FROM embeddings WHERE question_id = ?1
+             AND (content_hash IS NULL OR content_hash != ?2)",
+            params![m.id, hash],
         )?;
         Ok(())
     }
@@ -348,7 +400,6 @@ impl IndexDb {
         let rows = stmt.query_map(params_from_iter(args.iter()), Self::row_to_summary)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
-
 
     /// v0.42.4 候选题池真实总数：与 search 完全相同的 WHERE，只取 COUNT（不受 LIMIT 影响）。
     pub fn search_count(&self, query: &str, f: &SearchFilter) -> Result<u32> {
@@ -685,7 +736,6 @@ impl IndexDb {
 
     // ---------- 向量 ----------
 
-    /// sig：LCS 通道签名（clean_sig_text）；etext：embedding 输入（clean_embed_text）。
     pub fn set_embedding(
         &self,
         question_id: &str,
@@ -693,13 +743,46 @@ impl IndexDb {
         model: &str,
         sig: &str,
         etext: &str,
+        content_hash: &str,
+        clean_version: u32,
+        config_key: &str,
     ) -> Result<()> {
+        if vector.is_empty() || vector.iter().any(|v| !v.is_finite()) {
+            anyhow::bail!("embedding 向量为空或包含非有限数值: {question_id}");
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT content FROM questions WHERE id = ?1",
+                params![question_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(());
+        };
+        if embedding_content_hash(&current) != content_hash {
+            return Ok(());
+        }
         let bytes: Vec<u8> = vector.iter().flat_map(|f| f.to_le_bytes()).collect();
-        self.conn.execute(
-            "INSERT INTO embeddings(question_id, vector, model, sig, etext) VALUES(?1,?2,?3,?4,?5)
-             ON CONFLICT(question_id) DO UPDATE SET vector=?2, model=?3, sig=?4, etext=?5",
-            params![question_id, bytes, model, sig, etext],
+        tx.execute(
+            "INSERT INTO embeddings(question_id, vector, model, sig, etext, content_hash,
+                clean_version, config_key, dimensions) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(question_id) DO UPDATE SET vector=?2, model=?3, sig=?4, etext=?5,
+                content_hash=?6, clean_version=?7, config_key=?8, dimensions=?9",
+            params![
+                question_id,
+                bytes,
+                model,
+                sig,
+                etext,
+                content_hash,
+                clean_version,
+                config_key,
+                vector.len() as i64
+            ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -709,38 +792,50 @@ impl IndexDb {
         Ok(n as u32)
     }
 
-    pub fn missing_embeddings(&self) -> Result<Vec<String>> {
+    pub fn missing_embeddings(&self, cfg: &LlmConfig) -> Result<Vec<String>> {
+        let config_key = embedding_config_key(cfg);
         let mut stmt = self.conn.prepare(
-            "SELECT q.id FROM questions q LEFT JOIN embeddings e ON e.question_id = q.id
-             WHERE e.question_id IS NULL",
+            "SELECT q.id, q.content, e.content_hash, e.config_key, e.clean_version,
+                    e.dimensions, length(e.vector)
+             FROM questions q LEFT JOIN embeddings e ON e.question_id = q.id",
         )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        let items = rows.collect::<std::result::Result<Vec<String>, _>>()?;
-        Ok(items)
-    }
-
-    pub fn get_embedding(&self, question_id: &str) -> Result<Option<Vec<f32>>> {
-        let bytes: Option<Vec<u8>> = self
-            .conn
-            .query_row(
-                "SELECT vector FROM embeddings WHERE question_id = ?1",
-                params![question_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(bytes.map(|b| {
-            b.chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                .collect()
-        }))
-    }
-
-    /// (id, vector, sig)：sig 为 LCS 通道签名（clean_sig_text），混合相似度的文本分用它。
-    pub fn all_embeddings(&self) -> Result<Vec<(String, Vec<f32>, String)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT question_id, vector, sig FROM embeddings")?;
         let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+            ))
+        })?;
+        let mut missing = Vec::new();
+        for row in rows {
+            let (id, content, hash, key, clean, dims, bytes) = row?;
+            let valid = hash.as_deref() == Some(embedding_content_hash(&content).as_str())
+                && key.as_deref() == Some(config_key.as_str())
+                && clean == Some(crate::embed::CLEAN_VERSION as i64)
+                && dims.unwrap_or(0) > 0
+                && bytes == dims.map(|d| d * 4);
+            if !valid {
+                missing.push(id);
+            }
+        }
+        missing.sort();
+        Ok(missing)
+    }
+
+    /// 当前配置下可参与比较的向量（缺少元数据或正文已变化的旧向量视为不可用）。
+    pub fn all_embeddings(&self, cfg: &LlmConfig) -> Result<Vec<(String, Vec<f32>, String)>> {
+        let config_key = embedding_config_key(cfg);
+        let mut stmt = self.conn.prepare(
+            "SELECT e.question_id, e.vector, e.sig, q.content, e.content_hash
+             FROM embeddings e JOIN questions q ON q.id = e.question_id
+             WHERE e.config_key = ?1 AND e.clean_version = ?2
+                AND e.dimensions > 0 AND length(e.vector) = e.dimensions * 4",
+        )?;
+        let rows = stmt.query_map(params![config_key, crate::embed::CLEAN_VERSION], |r| {
             let bytes: Vec<u8> = r.get(1)?;
             let v: Vec<f32> = bytes
                 .chunks_exact(4)
@@ -750,9 +845,54 @@ impl IndexDb {
                 r.get::<_, String>(0)?,
                 v,
                 r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, vector, sig, content, hash) = row?;
+            if hash.as_deref() == Some(embedding_content_hash(&content).as_str()) {
+                out.push((id, vector, sig));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_embedding(&self, question_id: &str, cfg: &LlmConfig) -> Result<Option<Vec<f32>>> {
+        let config_key = embedding_config_key(cfg);
+        let row: Option<(Vec<u8>, String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT e.vector, q.content, e.content_hash
+                 FROM embeddings e JOIN questions q ON q.id = e.question_id
+                 WHERE e.question_id = ?1 AND e.config_key = ?2
+                   AND e.clean_version = ?3 AND e.dimensions > 0
+                   AND length(e.vector) = e.dimensions * 4",
+                params![question_id, config_key, crate::embed::CLEAN_VERSION],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((bytes, content, hash)) = row else {
+            return Ok(None);
+        };
+        if hash.as_deref() != Some(embedding_content_hash(&content).as_str()) {
+            return Ok(None);
+        }
+        Ok(Some(
+            bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        ))
+    }
+
+    pub fn index_revision(&self) -> Result<u64> {
+        Ok(self.conn.query_row(
+            "SELECT revision FROM index_revision WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn has_any_embedding(&self) -> Result<bool> {
@@ -761,6 +901,40 @@ impl IndexDb {
             .query_row("SELECT COUNT(*) FROM embeddings", [], |r| r.get(0))?;
         Ok(n > 0)
     }
+}
+
+pub fn embedding_content_hash(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(crate::embed::clean_embed_text(body).as_bytes());
+    hash.update([0xff]);
+    hash.update(crate::embed::clean_sig_text(body).as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+pub fn embedding_config_key(cfg: &LlmConfig) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for value in [
+        cfg.embedding_base_url
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&cfg.base_url)
+            .trim()
+            .trim_end_matches('/'),
+        cfg.embedding_api_key
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&cfg.api_key)
+            .trim(),
+        cfg.embedding_model
+            .as_deref()
+            .unwrap_or("text-embedding-3-small"),
+    ] {
+        hash.update(value.as_bytes());
+        hash.update([0xff]);
+    }
+    format!("{:x}", hash.finalize())
 }
 
 #[cfg(test)]
@@ -1291,7 +1465,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn search_count_ignores_limit_and_matches_search() {
         // v0.42.4 候选题池真实总数：COUNT 不受 LIMIT 截断，且与 search 命中集一致
         let tmp = tempfile::tempdir().unwrap();
@@ -1304,7 +1477,10 @@ mod tests {
             .unwrap();
         }
         // 无过滤：count = 全部，search 受 limit 截断
-        let f = SearchFilter { limit: Some(2), ..Default::default() };
+        let f = SearchFilter {
+            limit: Some(2),
+            ..Default::default()
+        };
         assert_eq!(db.search_count("", &f).unwrap(), 5);
         assert_eq!(db.search("", &f).unwrap().len(), 2);
         // 全文检索词 + 过滤条件同样一致
@@ -1484,15 +1660,159 @@ mod tests {
         assert_eq!(db.count_questions().unwrap(), 1);
     }
 
+    fn test_cfg() -> LlmConfig {
+        LlmConfig {
+            base_url: "https://example.com/v1".into(),
+            api_key: "test".into(),
+            model: "test".into(),
+            vision_model: "test".into(),
+            embedding_model: Some("embed-test".into()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            dedup_drop_threshold: None,
+            dedup_flag_threshold: None,
+            dedup_judge_enabled: None,
+        }
+    }
+
+    #[test]
+    fn embedding_cache_invalidation_is_content_and_model_aware() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        let db = IndexDb::open(&path).unwrap();
+        let cfg = test_cfg();
+        db.upsert_question("a/q.md", &sample_doc("q", "求 $x$ 的极限", "c", 1))
+            .unwrap();
+        let store = |db: &IndexDb, cfg: &LlmConfig| {
+            let doc = db.get_question("q").unwrap().unwrap();
+            let etext = crate::embed::clean_embed_text(&doc.doc.body);
+            let sig = crate::embed::clean_sig_text(&doc.doc.body);
+            db.set_embedding(
+                "q",
+                &[1.0, 0.0],
+                "embed-test",
+                &sig,
+                &etext,
+                &embedding_content_hash(&doc.doc.body),
+                crate::embed::CLEAN_VERSION,
+                &embedding_config_key(cfg),
+            )
+            .unwrap();
+        };
+        store(&db, &cfg);
+        assert!(db.missing_embeddings(&cfg).unwrap().is_empty());
+        db.upsert_question("a/q.md", &sample_doc("q", "求 $x$ 的极限", "c", 2))
+            .unwrap();
+        assert!(
+            db.missing_embeddings(&cfg).unwrap().is_empty(),
+            "元数据变化不应重算"
+        );
+        db.upsert_question("a/q.md", &sample_doc("q", "求 $y$ 的极限", "c", 2))
+            .unwrap();
+        assert_eq!(db.missing_embeddings(&cfg).unwrap(), vec!["q"]);
+        assert!(
+            db.get_embedding("q", &cfg).unwrap().is_none(),
+            "旧向量不得参与比较"
+        );
+        store(&db, &cfg);
+        let mut other = cfg.clone();
+        other.embedding_model = Some("other".into());
+        assert_eq!(db.missing_embeddings(&other).unwrap(), vec!["q"]);
+        store(&db, &cfg);
+        db.conn
+            .execute("UPDATE embeddings SET dimensions = 3", [])
+            .unwrap();
+        assert_eq!(
+            db.missing_embeddings(&cfg).unwrap(),
+            vec!["q"],
+            "维度损坏应重算"
+        );
+        drop(db);
+        let db = IndexDb::open(&path).unwrap();
+        assert_eq!(
+            db.missing_embeddings(&cfg).unwrap(),
+            vec!["q"],
+            "重启后仍保持校验"
+        );
+    }
+
+    #[test]
+    fn stale_embedding_rows_are_ignored_and_recomputed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = IndexDb::open(&tmp.path().join("index.db")).unwrap();
+        let cfg = test_cfg();
+        db.upsert_question("a/q.md", &sample_doc("q", "求 $x$ 的极限", "c", 1))
+            .unwrap();
+        let old_hash = embedding_content_hash("求 $x$ 的极限");
+        db.set_embedding(
+            "q",
+            &[1.0, 0.0],
+            "embed-test",
+            "求极限",
+            "求 $x$ 的极限",
+            &old_hash,
+            crate::embed::CLEAN_VERSION,
+            &embedding_config_key(&cfg),
+        )
+        .unwrap();
+        db.conn
+            .execute(
+                "UPDATE questions SET content = ?1 WHERE id = 'q'",
+                params!["求 $z$ 的极限"],
+            )
+            .unwrap();
+        assert_eq!(db.missing_embeddings(&cfg).unwrap(), vec!["q"]);
+        assert!(db.get_embedding("q", &cfg).unwrap().is_none());
+        assert!(db.all_embeddings(&cfg).unwrap().is_empty());
+        db.set_embedding(
+            "q",
+            &[0.0, 1.0],
+            "embed-test",
+            "求极限",
+            "求 $x$ 的极限",
+            &old_hash,
+            crate::embed::CLEAN_VERSION,
+            &embedding_config_key(&cfg),
+        )
+        .unwrap();
+        assert!(db.get_embedding("q", &cfg).unwrap().is_none());
+    }
+
+    #[test]
+    fn embedding_config_key_uses_effective_embedding_settings() {
+        let mut cfg = test_cfg();
+        cfg.embedding_base_url = Some("https://embedding.example/v1".into());
+        cfg.embedding_api_key = Some("embedding-key".into());
+        cfg.embedding_model = Some("embedding-model".into());
+        let key = embedding_config_key(&cfg);
+        cfg.base_url = "https://chat.example/v1".into();
+        cfg.api_key = "chat-key".into();
+        cfg.model = "chat-model".into();
+        assert_eq!(embedding_config_key(&cfg), key);
+        cfg.embedding_model = Some("other-embedding-model".into());
+        assert_ne!(embedding_config_key(&cfg), key);
+    }
+
     #[test]
     fn embeddings_cosine() {
         let tmp = tempfile::tempdir().unwrap();
         let db = IndexDb::open(&tmp.path().join("index.db")).unwrap();
         db.upsert_question("a/question.md", &sample_doc("q1", "x", "c", 1))
             .unwrap();
-        db.set_embedding("q1", &[1.0f32, 0.0, 0.0], "test", "求极限", "求 $x$ 的极限")
-            .unwrap();
-        let v = db.get_embedding("q1").unwrap().unwrap();
+        let cfg = test_cfg();
+        let hash = embedding_content_hash("x");
+        db.set_embedding(
+            "q1",
+            &[1.0f32, 0.0, 0.0],
+            "test",
+            "求极限",
+            "求 $x$ 的极限",
+            &hash,
+            crate::embed::CLEAN_VERSION,
+            &embedding_config_key(&cfg),
+        )
+        .unwrap();
+        let v = db.get_embedding("q1", &cfg).unwrap().unwrap();
         assert!((v[0] - 1.0).abs() < 1e-6);
     }
 }

@@ -162,6 +162,7 @@ fn main() {
             commands::assistant_approve_cmd,
             commands::inbox_similarity_start_cmd,
             commands::similar_questions_cmd,
+            commands::similarity_judge_cmd,
             commands::inbox_similar_list_cmd,
             commands::git_history_cmd,
             commands::git_commit_cmd,

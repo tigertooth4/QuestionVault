@@ -250,7 +250,7 @@ pub fn run_import(
     source_detail: Option<String>,
     // 按目录结构导入时的强制章节：跳过 LLM 章节判定，整批题目统一归入该章节
     force_chapter: Option<String>,
-    on_progress: impl Fn(ImportProgress) + Sync,
+    on_progress: impl Fn(ImportProgress) + Send + Sync,
 ) -> Result<ImportReport> {
     let client = LlmClient::new(cfg.clone())?;
     let ch_prompt = chapter_prompt_section(chapters.as_deref());
@@ -1605,7 +1605,7 @@ fn semantic_dedup(
     client: &LlmClient,
     job_id: &str,
     drafts: Vec<PendingDraft>,
-    on_progress: &impl Fn(ImportProgress),
+    on_progress: &(impl Fn(ImportProgress) + Send + Sync),
     errors: &mut Vec<String>,
 ) -> (Vec<PendingDraft>, u32) {
     // 阈值可在设置中调整；非法值/乱序自动回落默认
@@ -1641,7 +1641,7 @@ fn semantic_dedup(
         }
     };
     // 已有题目向量补算（增量，只算缺失的；成功后本批及以后的导入都能查到全库）
-    if let Ok(missing) = db.missing_embeddings() {
+    if let Ok(missing) = db.missing_embeddings(cfg) {
         let n = missing.len();
         if n > 0 {
             progress(format!("语义查重准备：为 {n} 道已有题目补算向量…"));
@@ -1659,7 +1659,13 @@ fn semantic_dedup(
             }
         }
     }
-    let existing = db.all_embeddings().unwrap_or_default();
+    let existing = match crate::similarity::SimilarityIndex::build(&db, cfg) {
+        Ok(index) => index,
+        Err(e) => {
+            errors.push(format!("语义查重跳过：读取索引失败：{e}"));
+            return (drafts, 0);
+        }
+    };
     // 与 embed_missing 同一双文本规则（v0.41.0）：etext 给 embedding，sig 给 LCS 通道
     let texts: Vec<(String, String)> = drafts
         .iter()
@@ -1680,34 +1686,45 @@ fn semantic_dedup(
             return (drafts, 0);
         }
     };
-    // ---- 第一遍：每个草稿对「全库已有 + 本批全部草稿」找最佳混合相似度 ----
-    // （本批草稿全部作锚点：同批导入的两道相同题，第二道应能匹配到第一道，原语义一致）
+    if vectors.len() != drafts.len() {
+        errors.push("语义查重跳过：embedding 返回数量与草稿数量不一致".into());
+        return (drafts, 0);
+    }
+    // 全库与同批草稿都走候选召回；同批只匹配此前草稿，避免匹配自身或未来题目。
+    let batch = crate::similarity::SimilarityIndex::from_rows(
+        drafts
+            .iter()
+            .zip(&vectors)
+            .zip(&texts)
+            .map(|((d, v), (_, sig))| (d.id.clone(), v.clone(), sig.clone()))
+            .collect(),
+    );
     let mut bests: Vec<Option<(String, f32)>> = Vec::with_capacity(drafts.len());
-    {
-        let mut anchor_ids: Vec<String> = existing.iter().map(|(id, _, _)| id.clone()).collect();
-        let mut anchor_vecs: Vec<&Vec<f32>> = existing.iter().map(|(_, v, _)| v).collect();
-        let mut anchor_sigs: Vec<&String> = existing.iter().map(|(_, _, s)| s).collect();
-        for (d, (v, (_, qsig))) in drafts.iter().zip(vectors.iter().zip(&texts)) {
-            let mut best: Option<(String, f32)> = None;
-            let consider = |id: &str, ev: &[f32], sig: &str, best: &mut Option<(String, f32)>| {
-                let s = crate::embed::hybrid_score(crate::embed::cosine(v, ev), qsig, sig);
-                if s > best.as_ref().map_or(0.0, |(_, bs)| *bs) {
-                    *best = Some((id.to_string(), s));
-                }
-            };
-            for ((id, ev), sig) in anchor_ids.iter().zip(&anchor_vecs).zip(&anchor_sigs) {
-                consider(id, ev, sig, &mut best);
-            }
-            bests.push(best);
-            anchor_ids.push(d.id.clone());
-            anchor_vecs.push(v);
-            anchor_sigs.push(qsig);
-        }
+    for (i, ((_, v), (_, qsig))) in drafts.iter().zip(&vectors).zip(&texts).enumerate() {
+        let stored = existing
+            .search(v, qsig, 1, None)
+            .into_iter()
+            .next()
+            .map(|(j, score)| (existing.entry(j).0.to_string(), score));
+        let prior = batch
+            .search_before(v, qsig, i)
+            .into_iter()
+            .next()
+            .map(|(j, score)| (batch.entry(j).0.to_string(), score));
+        let best = stored
+            .into_iter()
+            .chain(prior)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        bests.push(best);
     }
 
     // ---- v0.41.1 LLM 终审（LLM-as-a-judge）：对进入 flag/drop 带的候选对做
     // same/variant/different 三分类；失败不阻断，回落原阈值判定 ----
     let judge_enabled = cfg.dedup_judge_enabled.unwrap_or(false) && !cfg.model.trim().is_empty();
+    let draft_bodies: std::collections::HashMap<&str, &str> = drafts
+        .iter()
+        .map(|d| (d.id.as_str(), d.body.as_str()))
+        .collect();
     let mut verdicts: Vec<Option<JudgeVerdict>> = vec![None; drafts.len()];
     if judge_enabled {
         let pairs: Vec<usize> = bests
@@ -1723,11 +1740,15 @@ fn semantic_dedup(
             let mut fail_count = 0u32;
             for (n, i) in pairs.iter().enumerate() {
                 let (eid, _s) = bests[*i].as_ref().unwrap();
-                let exist_body = match db.get_question(eid) {
-                    Ok(Some(rec)) => strip_answer_section(&rec.doc.body),
-                    _ => {
-                        fail_count += 1;
-                        continue;
+                let exist_body = if let Some(body) = draft_bodies.get(eid.as_str()) {
+                    strip_answer_section(*body)
+                } else {
+                    match db.get_question(eid) {
+                        Ok(Some(rec)) => strip_answer_section(&rec.doc.body),
+                        _ => {
+                            fail_count += 1;
+                            continue;
+                        }
                     }
                 };
                 let new_body = strip_answer_section(&drafts[*i].body);
@@ -1815,6 +1836,44 @@ fn semantic_dedup(
         }
     }
     (kept, dropped)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SimilarityJudgeResult {
+    pub relation: String,
+    pub confidence: f64,
+}
+
+pub fn judge_similarity(
+    cfg: &LlmConfig,
+    body_a: &str,
+    body_b: &str,
+) -> Result<SimilarityJudgeResult> {
+    let client = crate::llm::LlmClient::new(cfg.clone())?;
+    let a = crate::embed::clean_embed_text(body_a);
+    let b = crate::embed::clean_embed_text(body_b);
+    let response = client.chat_json(&cfg.model, &[
+        crate::llm::Message::text("system", "你是数学题库相似题评审。数学等价性优先于表面文字差异，部分小问重合不是同题。"),
+        crate::llm::Message::text("user", &format!(
+            "判断题目A和B：完全同题为same；修改数值条件或问法为variant；仅部分小问重合为partial；只有知识点相关为related；不同题为different。只输出JSON：{{\"relation\":\"same|variant|partial|related|different\",\"confidence\":0到1的小数}}\n\n题目A：\n{a}\n\n题目B：\n{b}"
+        )),
+    ])?;
+    let relation = response["relation"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let relation = match relation.as_str() {
+        "same" | "variant" | "partial" | "related" | "different" => relation,
+        _ => bail!("LLM 终审返回未知关系: {relation}"),
+    };
+    let confidence = response["confidence"]
+        .as_f64()
+        .ok_or_else(|| anyhow::anyhow!("LLM 终审返回无效置信度"))?;
+    Ok(SimilarityJudgeResult {
+        relation,
+        confidence: confidence.clamp(0.0, 1.0),
+    })
 }
 
 /// v0.41.1 查重 LLM 终审结论。
@@ -2080,7 +2139,7 @@ pub fn run_latex_import(
     source: Option<String>,
     source_detail: Option<String>,
     force_chapter: Option<String>,
-    on_progress: impl Fn(ImportProgress),
+    on_progress: impl Fn(ImportProgress) + Send + Sync,
 ) -> Result<ImportReport> {
     let client = LlmClient::new(cfg.clone())?;
     let ch_prompt = chapter_prompt_section(chapters.as_deref());

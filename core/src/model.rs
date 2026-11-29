@@ -364,10 +364,22 @@ pub struct KnowledgeTag {
     pub count: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimilarityRelation {
+    Same,
+    Variant,
+    Partial,
+    Related,
+    Different,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SimilarHit {
     pub id: String,
     pub score: f32,
+    pub cosine: f32,
+    pub relation: SimilarityRelation,
 }
 
 /// git 提交历史条目（前端画分支图用：parents 决定连线的父子关系）。

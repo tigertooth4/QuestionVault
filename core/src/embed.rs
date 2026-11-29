@@ -7,8 +7,10 @@
 
 use crate::db::IndexDb;
 use crate::llm::LlmClient;
-use crate::model::{LlmConfig, SimilarHit};
+use crate::model::{LlmConfig, SimilarHit, SimilarityRelation};
 use anyhow::Result;
+
+pub const CLEAN_VERSION: u32 = 4;
 
 /// embedding 输入文本（v0.41.0 重写）：只保留题干（同 clean_sig_text 的截断规则），
 /// 公式不再剥成单字符签名，而是**归一化后的 LaTeX 原文**——v0.26.x 的字符签名
@@ -369,8 +371,13 @@ fn formula_sig(raw: &str) -> String {
 /// 为所有缺少 embedding 的题目补算。返回新增数量。
 /// 双文本（v0.41.0）：embedding 输入是 clean_embed_text（规范化 LaTeX），
 /// LCS 通道输入是 clean_sig_text（字符骨架签名），两者一起存进 embeddings 表。
-pub fn embed_missing(db: &IndexDb, cfg: &LlmConfig, on_progress: impl Fn(u32, u32)) -> Result<u32> {
-    let missing = db.missing_embeddings()?;
+pub fn embed_missing(
+    db: &IndexDb,
+    cfg: &LlmConfig,
+    mut on_progress: impl FnMut(u32, u32) + Send,
+) -> Result<u32> {
+    let missing = db.missing_embeddings(cfg)?;
+    let total = missing.len() as u32;
     if missing.is_empty() {
         return Ok(0);
     }
@@ -379,31 +386,117 @@ pub fn embed_missing(db: &IndexDb, cfg: &LlmConfig, on_progress: impl Fn(u32, u3
         .embedding_model
         .clone()
         .unwrap_or_else(|| "text-embedding-3-small".into());
-    let total = missing.len() as u32;
-    let mut done = 0u32;
-    for chunk in missing.chunks(32) {
-        let texts: Vec<(String, String)> = chunk
-            .iter()
-            .map(|id| {
-                db.get_question(id)
-                    .ok()
-                    .flatten()
-                    .map(|r| {
-                        let body = &r.doc.body;
-                        (clean_embed_text(body), clean_sig_text(body))
-                    })
-                    .unwrap_or_default()
-            })
-            .collect();
-        let etexts: Vec<String> = texts.iter().map(|(e, _)| e.clone()).collect();
-        let vectors = client.embed(&etexts)?;
-        for ((id, v), (etext, sig)) in chunk.iter().zip(vectors).zip(&texts) {
-            db.set_embedding(id, &v, &model, sig, etext)?;
+    let config_key = crate::db::embedding_config_key(cfg);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let completed = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let workers = missing.len().div_ceil(32).min(4);
+    let connections: Vec<IndexDb> = (0..workers)
+        .map(|_| db.clone_connection())
+        .collect::<Result<_>>()?;
+    let missing = std::sync::Arc::new(missing);
+    let model = std::sync::Arc::new(model);
+    let config_key = std::sync::Arc::new(config_key);
+    let on_progress = std::sync::Mutex::new(&mut on_progress);
+    let outcome = std::thread::scope(|scope| -> Result<()> {
+        let mut results = Vec::new();
+        let mut first_error = None;
+        for db in connections {
+            let client = client.clone();
+            let missing = missing.clone();
+            let model = model.clone();
+            let config_key = config_key.clone();
+            let done = done.clone();
+            let completed = completed.clone();
+            let on_progress = &on_progress;
+            results.push(scope.spawn(move || -> Result<()> {
+                loop {
+                    let start = done.fetch_add(32, std::sync::atomic::Ordering::SeqCst) as usize;
+                    if start >= missing.len() {
+                        break;
+                    }
+                    let end = (start + 32).min(missing.len());
+                    let chunk = &missing[start..end];
+                    let mut texts = Vec::with_capacity(chunk.len());
+                    for id in chunk {
+                        let rec = db
+                            .get_question(id)?
+                            .ok_or_else(|| anyhow::anyhow!("题目已删除: {id}"))?;
+                        texts.push((
+                            clean_embed_text(&rec.doc.body),
+                            clean_sig_text(&rec.doc.body),
+                            crate::db::embedding_content_hash(&rec.doc.body),
+                        ));
+                    }
+                    let etexts: Vec<String> = texts.iter().map(|(e, _, _)| e.clone()).collect();
+                    let vectors = embed_with_retry(&client, &etexts)?;
+                    if vectors.len() != texts.len()
+                        || vectors
+                            .iter()
+                            .any(|v| v.is_empty() || v.iter().any(|x| !x.is_finite()))
+                    {
+                        anyhow::bail!("embedding 返回数量或维度异常");
+                    }
+                    if vectors.iter().any(|v| v.len() != vectors[0].len()) {
+                        anyhow::bail!("embedding 返回维度不一致");
+                    }
+                    for ((id, (etext, sig, hash)), vector) in chunk.iter().zip(&texts).zip(vectors)
+                    {
+                        db.set_embedding(
+                            id,
+                            &vector,
+                            &model,
+                            sig,
+                            etext,
+                            hash,
+                            CLEAN_VERSION,
+                            &config_key,
+                        )?;
+                    }
+                    let completed = completed
+                        .fetch_add(chunk.len() as u32, std::sync::atomic::Ordering::SeqCst)
+                        + chunk.len() as u32;
+                    if let Ok(mut callback) = on_progress.lock() {
+                        callback(completed.min(total), total);
+                    }
+                }
+                Ok(())
+            }));
         }
-        done += chunk.len() as u32;
-        on_progress(done, total);
+        for handle in results {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                }
+                Err(_) => {
+                    if first_error.is_none() {
+                        first_error = Some(anyhow::anyhow!("embedding 工作线程异常"));
+                    }
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    });
+    outcome?;
+    Ok(total)
+}
+
+fn embed_with_retry(client: &LlmClient, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    let mut last = None;
+    for attempt in 0..3 {
+        match client.embed(texts) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                last = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(400 << attempt));
+                }
+            }
+        }
     }
-    Ok(done)
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("embedding 调用失败")))
 }
 
 /// 混合相似度（v0.26.6，v0.27.3 修订）：embedding 余弦 与 LCS 覆盖率 取较大者。
@@ -426,7 +519,88 @@ pub fn hybrid_score(cos: f32, a: &str, b: &str) -> f32 {
     if penalty < 1.0 {
         return (cos.min(0.75) * penalty).max(text * penalty);
     }
-    cos.max(text)
+    let base = cos.max(text);
+    intent_adjusted_score(base, a, b)
+}
+
+const INTENT_TERMS: &[&str] = &[
+    "单调区间",
+    "单调性",
+    "极值",
+    "最值",
+    "拐点",
+    "凹凸性",
+    "极限",
+    "连续",
+    "一致连续",
+    "导数",
+    "微分",
+    "积分",
+    "重积分",
+    "曲线积分",
+    "曲面积分",
+    "级数",
+    "收敛",
+    "发散",
+    "有界",
+    "无界",
+    "上界",
+    "下界",
+    "保序",
+    "夹逼",
+    "唯一性",
+    "零点",
+    "反函数",
+    "通项",
+    "部分和",
+    "泰勒",
+    "傅里叶",
+    "特征值",
+    "特征向量",
+    "秩",
+    "逆矩阵",
+    "行列式",
+    "概率",
+    "期望",
+    "方差",
+    "斜率",
+    "切线",
+    "法线",
+    "面积",
+    "体积",
+    "最值",
+];
+
+fn text_intents(text: &str) -> Vec<&'static str> {
+    let mut terms: Vec<&'static str> = INTENT_TERMS
+        .iter()
+        .copied()
+        .filter(|t| text.contains(t))
+        .collect();
+    terms.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    let mut out: Vec<&'static str> = Vec::new();
+    for term in terms {
+        if !out.iter().any(|selected| term.contains(selected)) {
+            out.push(term);
+        }
+    }
+    out
+}
+
+fn intent_adjusted_score(base: f32, a: &str, b: &str) -> f32 {
+    let ai = text_intents(a);
+    let bi = text_intents(b);
+    let disjoint = !ai.is_empty() && !bi.is_empty() && !ai.iter().any(|t| bi.contains(t));
+    let proof_a = a.contains("证明") || a.contains("验证") || a.contains("叙述");
+    let proof_b = b.contains("证明") || b.contains("验证") || b.contains("叙述");
+    let compute_a = a.contains("计算") || a.contains("求解") || a.contains("求");
+    let compute_b = b.contains("计算") || b.contains("求解") || b.contains("求");
+    let mode_conflict = (proof_a && compute_b && !proof_b) || (proof_b && compute_a && !proof_a);
+    if disjoint || mode_conflict {
+        base.min(0.72)
+    } else {
+        base
+    }
 }
 
 /// v0.27.3 长度失衡折扣后的文本分（v0.41.0 修订计量方式）。LCS containment 的分母
@@ -501,7 +675,13 @@ fn question_count(sig: &str) -> usize {
             i += 1;
         }
     }
-    blocks + marks
+    if marks > 0 {
+        marks
+    } else if blocks > 0 {
+        1
+    } else {
+        0
+    }
 }
 
 /// 最长公共子序列长度 ÷ 较短文本长度。输入各截前 240 字符（开头承载主要差异），
@@ -546,9 +726,9 @@ pub fn draft_best_matches(
     texts: &[(String, String)],
     on_progress: impl Fn(u32, u32),
 ) -> Result<Vec<Option<DraftMatch>>> {
-    let all = db.all_embeddings()?;
+    let index = crate::similarity::SimilarityIndex::build(db, cfg)?;
     let mut out: Vec<Option<DraftMatch>> = Vec::with_capacity(texts.len());
-    if all.is_empty() || texts.is_empty() {
+    if index.is_empty() || texts.is_empty() {
         out.resize(texts.len(), None);
         return Ok(out);
     }
@@ -557,15 +737,15 @@ pub fn draft_best_matches(
     let mut done = 0u32;
     for chunk in texts.chunks(32) {
         let etexts: Vec<String> = chunk.iter().map(|(e, _)| e.clone()).collect();
-        let vectors = client.embed(&etexts)?;
+        let vectors = embed_with_retry(&client, &etexts)?;
         for (v, (_, qsig)) in vectors.iter().zip(chunk.iter()) {
-            let best = all
-                .iter()
-                .map(|(id, ev, sig)| (hybrid_score(cosine(v, ev), qsig, sig), id))
-                .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(s, id)| DraftMatch {
-                    score: s,
-                    match_id: id.clone(),
+            let best = index
+                .search(v, qsig, 1, None)
+                .into_iter()
+                .next()
+                .map(|(i, score)| DraftMatch {
+                    score,
+                    match_id: index.entry(i).0.to_string(),
                 });
             out.push(best);
             done += 1;
@@ -575,9 +755,32 @@ pub fn draft_best_matches(
     Ok(out)
 }
 
-/// Top-N 相似题（混合打分：embedding 余弦 × LCS 覆盖率取大）。
-pub fn similar_questions(db: &IndexDb, question_id: &str, n: usize) -> Result<Vec<SimilarHit>> {
-    let Some(query) = db.get_embedding(question_id)? else {
+pub fn similarity_relation(cos: f32, score: f32, a: &str, b: &str) -> SimilarityRelation {
+    let different_count = {
+        let (ca, cb) = (question_count(a), question_count(b));
+        ca > 0 && cb > 0 && ca != cb
+    };
+    if score >= 0.98 && !different_count && cos >= 0.9 {
+        SimilarityRelation::Same
+    } else if score >= 0.85 && !different_count && cos >= 0.6 {
+        SimilarityRelation::Variant
+    } else if score >= 0.5 {
+        SimilarityRelation::Partial
+    } else if score >= 0.3 {
+        SimilarityRelation::Related
+    } else {
+        SimilarityRelation::Different
+    }
+}
+
+/// Top-N 相似题（HNSW/精确候选召回 + 结构化重排）。
+pub fn similar_questions(
+    db: &IndexDb,
+    cfg: &LlmConfig,
+    question_id: &str,
+    n: usize,
+) -> Result<Vec<SimilarHit>> {
+    let Some(query) = db.get_embedding(question_id, cfg)? else {
         return Ok(Vec::new());
     };
     // 本题 LCS 通道签名（v0.41.0：签名通道用 clean_sig_text，与库存 sig 同源）
@@ -585,33 +788,31 @@ pub fn similar_questions(db: &IndexDb, question_id: &str, n: usize) -> Result<Ve
         .get_question(question_id)?
         .map(|r| clean_sig_text(&r.doc.body))
         .unwrap_or_default();
-    let all = db.all_embeddings()?;
-    let mut scored: Vec<SimilarHit> = all
-        .iter()
-        .filter(|(id, _, _)| id != question_id)
-        .map(|(id, v, sig)| SimilarHit {
-            id: id.clone(),
-            score: hybrid_score(cosine(&query, v), &qtext, sig),
+    let index = crate::similarity::SimilarityIndex::build(db, cfg)?;
+    Ok(index
+        .search(&query, &qtext, n, Some(question_id))
+        .into_iter()
+        .map(|(i, score)| {
+            let (id, vector, sig) = index.entry(i);
+            let cos = cosine(&query, vector);
+            SimilarHit {
+                id: id.to_string(),
+                score,
+                cosine: cos,
+                relation: similarity_relation(cos, score, &qtext, sig),
+            }
         })
-        .collect();
-    scored.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    scored.truncate(n);
-    Ok(scored)
+        .collect())
 }
 
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
-    if n == 0 {
+    if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
     let mut dot = 0f32;
     let mut na = 0f32;
     let mut nb = 0f32;
-    for i in 0..n {
+    for i in 0..a.len() {
         dot += a[i] * b[i];
         na += a[i] * a[i];
         nb += b[i] * b[i];

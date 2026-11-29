@@ -30,6 +30,8 @@ export default function QuestionView({
   const [similar, setSimilar] = useState<SimilarHit[] | null>(null);
   /** 相似题 id → 完整题目（null = 加载中或取不到），用于直接展开预览比对 */
   const [similarDocs, setSimilarDocs] = useState<Record<string, QuestionRecord | null>>({});
+  const [judging, setJudging] = useState<string | null>(null);
+  const [judged, setJudged] = useState<Record<string, { relation: string; confidence: number } | { error: string }>>({});
   /** 删除需经应用内确认（window.confirm 在 Tauri WKWebView 不弹窗） */
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -51,6 +53,7 @@ export default function QuestionView({
   const findSimilar = async () => {
     setSimilar([]);
     setSimilarDocs({});
+    setJudged({});
     const hits = await api.similarQuestions(id, 8);
     setSimilar(hits);
     // 逐题取回完整正文，直接在下方展开预览，便于逐条比对
@@ -91,6 +94,7 @@ export default function QuestionView({
           {similar.map((h) => {
             const rec = similarDocs[h.id];
             const pct = h.score * 100;
+            const verdict = judged[h.id];
             return (
               <div key={h.id} className="rounded-xl border border-stone-200/80 bg-white overflow-hidden shadow-sm">
                 <button
@@ -104,6 +108,9 @@ export default function QuestionView({
                     }`}
                   >
                     {pct.toFixed(1)}%
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-500 shrink-0">
+                    {{ same: "相同", variant: "变体", partial: "部分重合", related: "相关", different: "不同" }[h.relation ?? "related"]}
                   </span>
                   {rec ? (
                     <>
@@ -126,6 +133,26 @@ export default function QuestionView({
                   )}
                   <Qid id={h.id} className="text-[10px] text-stone-300 ml-auto shrink-0" />
                 </button>
+                <div className="px-3 py-1.5 border-t border-stone-100 flex items-center gap-2 text-[11px] text-stone-400">
+                  <button
+                    className="px-2 py-1 rounded border border-stone-200 hover:bg-stone-50 disabled:opacity-50"
+                    disabled={judging !== null}
+                    onClick={async () => {
+                      setJudging(h.id);
+                      try {
+                        const result = await api.judgeSimilarity(id, h.id);
+                        setJudged((d) => ({ ...d, [h.id]: result }));
+                      }
+                      catch (e) { setJudged((d) => ({ ...d, [h.id]: { error: String(e) } })); }
+                      finally { setJudging(null); }
+                    }}
+                  >
+                    {judging === h.id ? "终审中…" : "LLM 终审"}
+                  </button>
+                  {verdict && ("error" in verdict
+                    ? <span className="text-red-500">{verdict.error}</span>
+                    : <span>终审：{{ same: "同题", variant: "变体", partial: "部分重合", related: "相关", different: "不同" }[verdict.relation] ?? verdict.relation}（置信度 {Math.round(verdict.confidence * 100)}%）</span>)}
+                </div>
                 {rec && (
                   <div className="px-3 py-2 text-sm qv-md-lite max-h-72 overflow-y-auto [mask-image:linear-gradient(to_bottom,black_92%,transparent)]">
                     <Markdown body={rec.doc.body} lite questionId={rec.doc.meta.id ?? null} />

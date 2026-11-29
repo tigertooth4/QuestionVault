@@ -21,6 +21,7 @@ pub mod model;
 pub mod ocr;
 pub mod ocr_server;
 pub mod pipeline;
+pub mod similarity;
 pub mod tikz;
 pub mod tokenize;
 pub mod vault;

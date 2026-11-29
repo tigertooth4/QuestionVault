@@ -288,6 +288,8 @@ export interface InboxItem {
 export interface SimilarHit {
   id: string;
   score: number;
+  cosine?: number;
+  relation?: "same" | "variant" | "partial" | "related" | "different";
 }
 
 export interface ImportProgress {
@@ -437,6 +439,8 @@ export const api = {
   inboxSimilarityStart: () => invoke<void>("inbox_similarity_start_cmd"),
   similarQuestions: (id: string, n: number) =>
     invoke<SimilarHit[]>("similar_questions_cmd", { id, n }),
+  judgeSimilarity: (idA: string, idB: string) =>
+    invoke<{ relation: string; confidence: number }>("similarity_judge_cmd", { idA, idB }),
   /** 待确认队列单题的 Top-N 相似题（对比面板用，现场做 embedding） */
   inboxSimilarList: (batch: string, questionId: string, n: number) =>
     invoke<SimilarHit[]>("inbox_similar_list_cmd", { batch, questionId, n }),

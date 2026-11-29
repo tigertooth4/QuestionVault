@@ -1872,9 +1872,62 @@ pub fn inbox_similarity_start_cmd(app: AppHandle, state: State<'_, AppState>) ->
     Ok(())
 }
 
-#[tauri::command]
-pub fn similar_questions_cmd(state: State<AppState>, id: String, n: Option<u32>) -> Result<Vec<SimilarHit>, String> {
-    state.with_vault(|_, db| qembed::similar_questions(db, &id, n.unwrap_or(5) as usize))
+#[tauri::command(async)]
+pub fn similar_questions_cmd(
+    state: State<AppState>,
+    id: String,
+    n: Option<u32>,
+) -> Result<Vec<SimilarHit>, String> {
+    let cfg = state.llm_cfg()?;
+    let (vault, query, qtext) = state.with_vault(|v, db| {
+        let query = db
+            .get_embedding(&id, &cfg)?
+            .ok_or_else(|| anyhow::anyhow!("该题尚未建立相似索引，请先计算相似索引"))?;
+        let qtext = db
+            .get_question(&id)?
+            .map(|r| qembed::clean_sig_text(&r.doc.body))
+            .unwrap_or_default();
+        Ok::<_, anyhow::Error>((v.clone(), query, qtext))
+    })?;
+    let guard = state.current.lock().map_err(|e| e.to_string())?;
+    let open = guard.as_ref().ok_or("尚未打开题库")?;
+    let index = state.similarity_index(&vault, &open.db, &cfg)?;
+    Ok(index
+        .search(&query, &qtext, n.unwrap_or(5) as usize, Some(&id))
+        .into_iter()
+        .map(|(i, score)| {
+            let (hit_id, vector, sig) = index.entry(i);
+            let cos = qembed::cosine(&query, vector);
+            SimilarHit {
+                id: hit_id.to_string(),
+                score,
+                cosine: cos,
+                relation: qembed::similarity_relation(cos, score, &qtext, sig),
+            }
+        })
+        .collect())
+}
+
+#[tauri::command(async)]
+pub fn similarity_judge_cmd(
+    state: State<AppState>,
+    id_a: String,
+    id_b: String,
+) -> Result<pipeline::SimilarityJudgeResult, String> {
+    let cfg = state.llm_cfg()?;
+    let (a, b) = state.with_vault(|_, db| {
+        Ok::<_, anyhow::Error>((
+            db.get_question(&id_a)?
+                .ok_or_else(|| anyhow::anyhow!("题目不存在"))?
+                .doc
+                .body,
+            db.get_question(&id_b)?
+                .ok_or_else(|| anyhow::anyhow!("题目不存在"))?
+                .doc
+                .body,
+        ))
+    })?;
+    pipeline::judge_similarity(&cfg, &a, &b).map_err(|e| format!("{e:#}"))
 }
 
 /// 待确认队列单题的 Top-N 相似题（对比面板用）：现场对待入库文本做 embedding，
@@ -1893,7 +1946,8 @@ pub fn inbox_similar_list_cmd(
             .join(&batch)
             .join(format!("q_{question_id}"))
             .join("question.md");
-        let text = fs::read_to_string(&md).map_err(|e| anyhow::anyhow!("读取待确认题目失败：{e}"))?;
+        let text =
+            fs::read_to_string(&md).map_err(|e| anyhow::anyhow!("读取待确认题目失败：{e}"))?;
         let body = frontmatter::parse_question(&text)
             .map(|d| d.body)
             .unwrap_or(text);
@@ -1901,22 +1955,31 @@ pub fn inbox_similar_list_cmd(
         let stripped = pipeline::strip_leading_number(body.trim());
         let etext: String = qembed::clean_embed_text(stripped);
         let sigtext: String = qembed::clean_sig_text(stripped);
-        let client = quizvault_core::llm::LlmClient::new(cfg).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let client = quizvault_core::llm::LlmClient::new(cfg.clone())
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let mut vectors = client
             .embed(&[etext])
             .map_err(|e| anyhow::anyhow!("相似度计算失败（embedding 接口不可用）：{e:#}"))?;
-        let Some(qv) = vectors.pop() else { return Ok(Vec::new()) };
-        let all = db.all_embeddings()?;
-        let mut scored: Vec<SimilarHit> = all
-            .iter()
-            .map(|(id, ev, sig)| SimilarHit {
-                id: id.clone(),
-                score: qembed::hybrid_score(qembed::cosine(&qv, ev), &sigtext, sig),
+        let Some(qv) = vectors.pop() else {
+            return Ok(Vec::new());
+        };
+        let index = state
+            .similarity_index(v, db, &cfg)
+            .map_err(anyhow::Error::msg)?;
+        Ok(index
+            .search(&qv, &sigtext, n.unwrap_or(8) as usize, None)
+            .into_iter()
+            .map(|(i, score)| {
+                let (hit_id, vector, sig) = index.entry(i);
+                let cos = qembed::cosine(&qv, vector);
+                SimilarHit {
+                    id: hit_id.to_string(),
+                    score,
+                    cosine: cos,
+                    relation: qembed::similarity_relation(cos, score, &sigtext, sig),
+                }
             })
-            .collect();
-        scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        scored.truncate(n.unwrap_or(8) as usize);
-        Ok(scored)
+            .collect())
     })
 }
 

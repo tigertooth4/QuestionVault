@@ -4,6 +4,7 @@ use quizvault_core::db::IndexDb;
 use quizvault_core::llm::Message;
 use quizvault_core::model::{AssistantConfig, LlmConfig, OcrConfig};
 use quizvault_core::ocr_server::{health, OcrServerHandle};
+use quizvault_core::similarity::SimilarityIndex;
 use quizvault_core::vault::{AppSettings, Vault, VaultLock};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -15,8 +16,16 @@ pub struct OpenVault {
     pub db: IndexDb,
 }
 
+pub struct CachedSimilarityIndex {
+    vault: std::path::PathBuf,
+    config_key: String,
+    revision: u64,
+    index: Arc<SimilarityIndex>,
+}
+
 pub struct AppState {
     pub current: Mutex<Option<OpenVault>>,
+    pub similarity_index: Mutex<Option<CachedSimilarityIndex>>,
     pub settings: Mutex<AppSettings>,
     pub ocr_server: Mutex<Option<OcrServerHandle>>,
     /// 导入任务的中断信号：import_start 重置，import_cancel 置位，管线在页/题粒度上响应
@@ -45,6 +54,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             current: Mutex::new(None),
+            similarity_index: Mutex::new(None),
             settings: Mutex::new(quizvault_core::vault::load_settings()),
             ocr_server: Mutex::new(None),
             import_cancel: Arc::new(AtomicBool::new(false)),
@@ -86,9 +96,36 @@ impl AppState {
         f(&open.vault, &open.db).map_err(|e| format!("{e:#}"))
     }
 
+    pub fn similarity_index(
+        &self,
+        vault: &Vault,
+        db: &IndexDb,
+        cfg: &LlmConfig,
+    ) -> Result<Arc<SimilarityIndex>, String> {
+        let key = quizvault_core::db::embedding_config_key(cfg);
+        let revision = db.index_revision().map_err(|e| e.to_string())?;
+        let mut cached = self.similarity_index.lock().map_err(|e| e.to_string())?;
+        if let Some(c) = cached
+            .as_ref()
+            .filter(|c| c.vault == vault.root && c.config_key == key && c.revision == revision)
+        {
+            return Ok(c.index.clone());
+        }
+        let index = Arc::new(SimilarityIndex::build(db, cfg).map_err(|e| format!("{e:#}"))?);
+        *cached = Some(CachedSimilarityIndex {
+            vault: vault.root.clone(),
+            config_key: key,
+            revision,
+            index: index.clone(),
+        });
+        Ok(index)
+    }
+
     pub fn llm_cfg(&self) -> Result<LlmConfig, String> {
         let s = self.settings.lock().map_err(|e| e.to_string())?;
-        s.llm.clone().ok_or_else(|| "尚未配置大模型：请在「设置」中填写 base_url 与 API key".into())
+        s.llm
+            .clone()
+            .ok_or_else(|| "尚未配置大模型：请在「设置」中填写 base_url 与 API key".into())
     }
 
     /// 导入时记住自定义来源（内置选项忽略），立即持久化到 settings.json。
@@ -113,9 +150,17 @@ impl AppState {
             .clone()
             .ok_or_else(|| "尚未配置大模型：请在「设置」中填写 base_url 与 API key".to_string())?;
         let a: AssistantConfig = s.assistant.clone().unwrap_or_default();
-        if !a.base_url.trim().is_empty() && !a.api_key.trim().is_empty() && !a.model.trim().is_empty() {
+        if !a.base_url.trim().is_empty()
+            && !a.api_key.trim().is_empty()
+            && !a.model.trim().is_empty()
+        {
             return Ok((
-                LlmConfig { base_url: a.base_url, api_key: a.api_key, model: a.model.clone(), ..base },
+                LlmConfig {
+                    base_url: a.base_url,
+                    api_key: a.api_key,
+                    model: a.model.clone(),
+                    ..base
+                },
                 a.model,
             ));
         }

@@ -854,6 +854,9 @@ export default function InboxView({
                         >
                           {(hit.score * 100).toFixed(1)}%
                         </span>
+                        <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-500 shrink-0">
+                          {{ same: "相同", variant: "变体", partial: "部分重合", related: "相关", different: "不同" }[hit.relation ?? "related"]}
+                        </span>
                         {rec?.doc.meta.chapter && (
                           <span className="text-blue-600 truncate max-w-52">{rec.doc.meta.chapter}</span>
                         )}
