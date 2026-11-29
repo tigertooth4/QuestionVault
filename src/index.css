@@ -1,0 +1,1016 @@
+@import "tailwindcss";
+
+/* ============ 设计令牌：现代简约（Modern Minimalist）============
+   纯白 #FFFFFF / 高级浅灰 #F7F7F9 底；炭黑 #1A1A1A 文；
+   点缀色 = 莫兰迪蓝（低饱和，≤10% 面积：选中态/CTA/状态指示）。
+   通过重映射 Tailwind 色板实现，组件类名零改动。 */
+@theme {
+  /* stone → 中性灰阶（避开纯黑，收敛饱和度） */
+  --color-stone-50: #f7f7f9;
+  --color-stone-100: #f0f0f3;
+  --color-stone-200: #e6e6ea;
+  --color-stone-300: #d5d5db;
+  --color-stone-400: #a3a3ab;
+  --color-stone-500: #77777f;
+  --color-stone-600: #55555c;
+  --color-stone-700: #3a3a41;
+  --color-stone-800: #1a1a1a;
+  --color-stone-900: #111113;
+  /* blue → Apple 系统蓝（正常饱和度；暗色下由 .dark 覆盖换 #0A84FE 一族） */
+  --color-blue-50: #f2f7ff;
+  --color-blue-100: #e3eeff;
+  --color-blue-200: #c4deff;
+  --color-blue-300: #93c4ff;
+  --color-blue-400: #5aa9ff;
+  --color-blue-500: #007aff;
+  --color-blue-600: #0063d1;
+  --color-blue-700: #004fb3;
+  --color-blue-800: #003e8f;
+  --color-blue-900: #002e6b;
+}
+
+/* 暗色变体：html.dark  class 驱动（设置中选「暗色」或「跟随系统」且系统为暗色时挂上） */
+@custom-variant dark (&:where(.dark, .dark *));
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-stone-100 text-stone-800 antialiased;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter,
+    "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+
+/* Markdown 正文排版 */
+.qv-md {
+  @apply leading-relaxed text-[15px];
+}
+.qv-md p {
+  @apply my-2;
+}
+.qv-md h1,
+.qv-md h2,
+.qv-md h3 {
+  @apply font-bold mt-4 mb-2;
+}
+.qv-md h1 {
+  @apply text-lg;
+}
+.qv-md h2 {
+  @apply text-base;
+}
+.qv-md ul {
+  @apply list-disc pl-5 my-1;
+}
+.qv-md ol {
+  @apply list-decimal pl-5 my-1;
+}
+.qv-md code:not(pre code) {
+  @apply bg-stone-200 rounded px-1 text-[13px];
+}
+.qv-md pre {
+  @apply bg-stone-800 text-stone-100 rounded p-3 overflow-x-auto my-2 text-[13px];
+}
+.qv-md img {
+  @apply max-w-full rounded border border-stone-200 my-2;
+}
+/* v0.27.1 AI 转写正文里的原始 HTML 表格（rehype-raw 放行）：Tailwind preflight
+   会把所有元素的 border-width 清零，border=1 属性失效，这里补回边框与单元格
+   内边距，居中排版交给原文 style 的 margin: auto / text-align */
+.qv-md table {
+  @apply border-collapse my-3;
+}
+.qv-md table[border],
+.qv-md table[border] td,
+.qv-md table[border] th {
+  border: 1px solid var(--color-stone-400);
+  padding: 0.2em 0.6em;
+}
+.dark .qv-md table[border],
+.dark .qv-md table[border] td,
+.dark .qv-md table[border] th {
+  border-color: var(--d-border);
+}
+
+/* 列表页轻量预览：紧凑排版 + 最多 3 行截断 */
+.qv-md-lite {
+  @apply leading-snug text-[13px] text-stone-700;
+}
+.qv-md-lite p {
+  @apply my-0.5;
+}
+.qv-md-lite h1,
+.qv-md-lite h2,
+.qv-md-lite h3 {
+  @apply font-semibold inline text-[13px] mt-0 mb-0;
+}
+.qv-md-lite ul,
+.qv-md-lite ol {
+  @apply list-disc pl-4 my-0.5;
+}
+.qv-md-lite pre {
+  @apply bg-stone-100 rounded px-1.5 py-0.5 overflow-x-auto text-[12px] my-0.5 inline-block max-w-full;
+}
+.qv-md-lite code:not(pre code) {
+  @apply bg-stone-100 rounded px-0.5 text-[12px];
+}
+/* display 公式块级会逃出 line-clamp 的行数统计（有的题行就高），强制随文内联 */
+.qv-md-lite .katex-display {
+  @apply inline-block my-0 mx-0 overflow-x-auto overflow-y-hidden text-[13px] align-middle;
+}
+.qv-md-lite .katex {
+  @apply text-[1em];
+}
+/* KaTeX 分数线与分子/分母相触问题（上游 issue #41 的排版表现）：KaTeX 分数行间
+   的间隙全部用 em 定位，浏览器把偏移取整到物理像素时会吃掉间隙（WKWebView 上最
+   明显），且与字号无关——放大字号不能根治。v0.9.2 用"分数线下移 2px"只加了上侧
+   间隙，分母一侧反而更挤。改为 transform 平移三个行：分数线 +1.5px、分母行 +3px，
+   上侧间隙 +1.5px、下侧间隙 +1.5px，两侧对称且与字号、屏幕缩放无关。
+   行是 height:0 的相对定位盒，transform 不影响其他行的流位置，可安全叠加。
+   注意：transform 让分数视觉盒向下逃逸 3px，cases/aligned 等环境的行距若只按
+   内容高度排会与下一行相触——v0.10.7 起 Markdown.tsx 的 loosenArrayRows 给多行
+   环境的裸 \\ 注入 \\[0.7em] 真实行距来吸收这 3px，两者必须配套存在。 */
+.qv-md .katex .mfrac .frac-line,
+.qv-md-lite .katex .mfrac .frac-line {
+  transform: translateY(1.5px);
+}
+.qv-md .katex .mfrac > .vlist-t > .vlist-r > .vlist > span:nth-child(1),
+.qv-md-lite .katex .mfrac > .vlist-t > .vlist-r > .vlist > span:nth-child(1) {
+  transform: translateY(3px);
+}
+/* 上下标缩小：KaTeX 用 sizing 类（size3=0.7em）排脚本，脚本内容带 mtight 类，
+   只缩小 mtight 不影响正文里的 \footnotesize 等用户字号命令。0.7em → 0.62em。 */
+.qv-md .katex .sizing.size3.mtight,
+.qv-md-lite .katex .sizing.size3.mtight {
+  font-size: 0.62em;
+}
+
+/* ---------- 全局设计细节（极简/通透/现代） ----------
+   细滚动条、文字选区、焦点环；设计令牌集中在这里，组件只引用类名。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 113, 108, 0.35) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(120, 113, 108, 0.3);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 113, 108, 0.5);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+::selection {
+  background: rgba(59, 130, 246, 0.18);
+}
+
+/* ---------- 配色方案与暗色主题（v0.31.0：Typora 主题两级选择） ----------
+   现有组件大量使用 stone 浅色硬编码。dark 下把最常见的 surface/文字/边框工具类
+   反色映射到 CSS 变量（--d-*），组件代码零改动；各主题配色（Typora 原主题色板）
+   通过覆盖这些变量实现：亮色配色重定义 --color-*（Tailwind v4 令牌），
+   暗色配色重定义 --d-*。html 上挂 data-qv-preset="<主题>-<配色>"，
+   「跟随系统」由 lib/theme.ts 解析成具体的亮/暗配色后写属性。 */
+
+/* ---- 亮色配色：重定义 Tailwind v4 色板变量（html[data-qv-preset=...]） ---- */
+/* Claudette · 纸韵（暖纸 + 陶土 accent，取自 CookPiu/typora-theme-claudette） */
+[data-qv-preset="claudette-paper"] {
+  --color-stone-50: #faf9f5;
+  --color-stone-100: #f5f4ed;
+  --color-stone-200: #ece9df;
+  --color-stone-300: #dedcd1;
+  --color-stone-400: #b0aea5;
+  --color-stone-500: #87867f;
+  --color-stone-600: #5e5d59;
+  --color-stone-700: #52514e;
+  --color-stone-800: #30302e;
+  --color-stone-900: #141413;
+  --color-blue-50: #fbe9e2;
+  --color-blue-100: #f6d5c8;
+  --color-blue-300: #eab49c;
+  --color-blue-500: #d97757;
+  --color-blue-600: #c6613f;
+  --color-blue-700: #a84f31;
+}
+/* Claude-Like · 浅色（Muyiiiii/Typora_Claude-Like_Theme 真实色板） */
+[data-qv-preset="claude-like-light"] {
+  --color-stone-50: #faf9f5;
+  --color-stone-100: #f5f2ec;
+  --color-stone-200: #e9e2d8;
+  --color-stone-300: #ddd5ca;
+  --color-stone-400: #b0a89c;
+  --color-stone-500: #72695e;
+  --color-stone-600: #625950;
+  --color-stone-700: #4a4239;
+  --color-stone-800: #2b2621;
+  --color-stone-900: #1c1815;
+  --color-blue-50: #f7ece2;
+  --color-blue-100: #f0dcc9;
+  --color-blue-300: #dfb193;
+  --color-blue-500: #bc6a3a;
+  --color-blue-600: #9d552d;
+  --color-blue-700: #7f4424;
+}
+/* Claude-Like · 莫兰迪灰蓝（低饱和灰蓝底 + 暖陶土 accent） */
+[data-qv-preset="claude-like-grey"] {
+  --color-stone-50: #e4e7ea;
+  --color-stone-100: #dde1e5;
+  --color-stone-200: #d2d7dc;
+  --color-stone-300: #c2c9d0;
+  --color-stone-400: #9aa4ad;
+  --color-stone-500: #7d8894;
+  --color-stone-600: #5f6b76;
+  --color-stone-700: #4d5761;
+  --color-stone-800: #363d45;
+  --color-stone-900: #23282e;
+  --color-blue-50: #f2e6dd;
+  --color-blue-100: #e9d4c4;
+  --color-blue-300: #d6ab8c;
+  --color-blue-500: #b4653a;
+  --color-blue-600: #97542f;
+  --color-blue-700: #7a431f;
+}
+/* Inkwell Blue · 晴蓝（WisperZ/typora-theme-inkwell-blue：白底蓝墨宽屏） */
+[data-qv-preset="inkwell-blue-day"] {
+  --color-stone-50: #ffffff;
+  --color-stone-100: #f7fafc;
+  --color-stone-200: #eef2f7;
+  --color-stone-300: #e2e8f0;
+  --color-stone-400: #94a3b8;
+  --color-stone-500: #64748b;
+  --color-stone-600: #475569;
+  --color-stone-700: #334155;
+  --color-stone-800: #1e293b;
+  --color-stone-900: #0f172a;
+  --color-blue-50: #eaf3fb;
+  --color-blue-100: #d6e7f6;
+  --color-blue-300: #a3c8e8;
+  --color-blue-500: #3b82c4;
+  --color-blue-600: #2563a0;
+  --color-blue-700: #1d4f82;
+}
+/* Sylvan · 林间（森林绿自然纸感） */
+[data-qv-preset="sylvan-glade"] {
+  --color-stone-50: #f3f6f1;
+  --color-stone-100: #ecf1e9;
+  --color-stone-200: #dfe8da;
+  --color-stone-300: #c9d6c1;
+  --color-stone-400: #93a88b;
+  --color-stone-500: #6f8a68;
+  --color-stone-600: #55704f;
+  --color-stone-700: #445a40;
+  --color-stone-800: #2f4030;
+  --color-stone-900: #1f2b20;
+  --color-blue-50: #e8f3ea;
+  --color-blue-100: #d3e7d8;
+  --color-blue-300: #a3ccae;
+  --color-blue-500: #4a8f5d;
+  --color-blue-600: #3c774c;
+  --color-blue-700: #2f603d;
+}
+/* Paperglow · 暖纸（warm editorial paper + terracotta） */
+[data-qv-preset="paperglow-paper"] {
+  --color-stone-50: #f7f3ec;
+  --color-stone-100: #f2ece2;
+  --color-stone-200: #e8e0d3;
+  --color-stone-300: #d9cebd;
+  --color-stone-400: #b3a48e;
+  --color-stone-500: #96876f;
+  --color-stone-600: #776a55;
+  --color-stone-700: #625747;
+  --color-stone-800: #463d30;
+  --color-stone-900: #2e2820;
+  --color-blue-50: #f9ece2;
+  --color-blue-100: #f3d9c7;
+  --color-blue-300: #e4b493;
+  --color-blue-500: #c97b4a;
+  --color-blue-600: #a96438;
+  --color-blue-700: #8a4f2a;
+}
+/* Ivory Flow · 象牙（case-j/typora-theme-ivory-flow 真实色板） */
+[data-qv-preset="ivory-flow-ivory"] {
+  --color-stone-50: #f0ede6;
+  --color-stone-100: #eae6dc;
+  --color-stone-200: #e0dacb;
+  --color-stone-300: #cfc7b2;
+  --color-stone-400: #a9a08c;
+  --color-stone-500: #8a8271;
+  --color-stone-600: #6b6455;
+  --color-stone-700: #575144;
+  --color-stone-800: #3b372e;
+  --color-stone-900: #26231d;
+  --color-blue-50: #e9eef4;
+  --color-blue-100: #d9e2ec;
+  --color-blue-300: #afc4d8;
+  --color-blue-500: #7393b3;
+  --color-blue-600: #5c7d9e;
+  --color-blue-700: #496782;
+}
+/* GruvBox · 亮色（经典复古亮色纸黄） */
+[data-qv-preset="gruvbox-light"] {
+  --color-stone-50: #fbf1c7;
+  --color-stone-100: #f2e5bc;
+  --color-stone-200: #ebdbb2;
+  --color-stone-300: #d5c4a1;
+  --color-stone-400: #bdae93;
+  --color-stone-500: #a89984;
+  --color-stone-600: #7c6f64;
+  --color-stone-700: #665c54;
+  --color-stone-800: #3c3836;
+  --color-stone-900: #282828;
+  --color-blue-50: #f7eecb;
+  --color-blue-100: #f0e3a8;
+  --color-blue-300: #e0c169;
+  --color-blue-500: #b57614;
+  --color-blue-600: #9d6a12;
+  --color-blue-700: #7c530e;
+}
+/* Solarized · 日光（Ethan Schoonover 标准色板） */
+[data-qv-preset="solarized-light"] {
+  --color-stone-50: #fdf6e3;
+  --color-stone-100: #f6efdc;
+  --color-stone-200: #eee8d5;
+  --color-stone-300: #ddd6bd;
+  --color-stone-400: #93a1a1;
+  --color-stone-500: #839496;
+  --color-stone-600: #657b83;
+  --color-stone-700: #586e75;
+  --color-stone-800: #073642;
+  --color-stone-900: #002b36;
+  --color-blue-50: #e7f2fa;
+  --color-blue-100: #cfe6f5;
+  --color-blue-300: #b8d8ee;
+  --color-blue-500: #268bd2;
+  --color-blue-600: #1f6fa8;
+  --color-blue-700: #1a5f8f;
+}
+/* Dropbox · 云白（Dropbox Paper 风格蓝） */
+[data-qv-preset="dropbox-paper"] {
+  --color-stone-50: #ffffff;
+  --color-stone-100: #f7f9fc;
+  --color-stone-200: #eef2f8;
+  --color-stone-300: #dde5f0;
+  --color-stone-400: #8c9bab;
+  --color-stone-500: #63758a;
+  --color-stone-600: #48596b;
+  --color-stone-700: #3a4857;
+  --color-stone-800: #232d38;
+  --color-stone-900: #161d24;
+  --color-blue-50: #e8f0fe;
+  --color-blue-100: #d1e1fd;
+  --color-blue-300: #94b8fa;
+  --color-blue-500: #0061ff;
+  --color-blue-600: #0050d6;
+  --color-blue-700: #003fa8;
+}
+/* Gothic · 素白（Typora 内置默认主题） */
+[data-qv-preset="gothic-plain"] {
+  --color-stone-50: #fcfcfc;
+  --color-stone-100: #f8f8f8;
+  --color-stone-200: #f0f0f0;
+  --color-stone-300: #dddddd;
+  --color-stone-400: #aaaaaa;
+  --color-stone-500: #777777;
+  --color-stone-600: #555555;
+  --color-stone-700: #444444;
+  --color-stone-800: #222222;
+  --color-stone-900: #111111;
+  --color-blue-50: #f7eaea;
+  --color-blue-100: #efd5d5;
+  --color-blue-300: #d69a9a;
+  --color-blue-500: #990000;
+  --color-blue-600: #7d0000;
+  --color-blue-700: #640000;
+}
+/* Whitney · 净白（极简留白 · 灰蓝） */
+[data-qv-preset="whitney-clean"] {
+  --color-stone-50: #ffffff;
+  --color-stone-100: #fafafa;
+  --color-stone-200: #f0f0f2;
+  --color-stone-300: #e0e0e4;
+  --color-stone-400: #a2a6ad;
+  --color-stone-500: #777c85;
+  --color-stone-600: #5a5f68;
+  --color-stone-700: #484c54;
+  --color-stone-800: #2e3138;
+  --color-stone-900: #1d1f24;
+  --color-blue-50: #ecf2f9;
+  --color-blue-100: #d9e5f3;
+  --color-blue-300: #a9c3e2;
+  --color-blue-500: #4a7dbd;
+  --color-blue-600: #3b68a3;
+  --color-blue-700: #2f5486;
+}
+/* Notion · 明亮（DESIGN.md「Notion-design-analysis」token 严格映射，v0.40.8）
+   stone 阶 ← Notion 中性色（surface/hairline/slate/charcoal/ink）；
+   blue 阶 ← Notion 紫（primary #5645d4 / pressed #4534b3 / deep #3a2a99 /
+   brand-purple #7b3ff2 / brand-purple-300 #d6b6f6 / brand-purple-800 #391c57 /
+   淡彩 lavender #e6e0f5）。 */
+[data-qv-preset="notion-light"] {
+  --color-stone-50: #f6f5f4; /* surface */
+  --color-stone-100: #fafaf9; /* surface-soft */
+  --color-stone-200: #ede9e4; /* hairline-soft */
+  --color-stone-300: #e5e3df; /* hairline */
+  --color-stone-400: #c8c4be; /* hairline-strong */
+  --color-stone-500: #a4a097; /* stone */
+  --color-stone-600: #787671; /* steel */
+  --color-stone-700: #5d5b54; /* slate */
+  --color-stone-800: #37352f; /* charcoal */
+  --color-stone-900: #1a1a1a; /* ink */
+  --color-blue-50: #e6e0f5; /* card-tint-lavender */
+  --color-blue-100: #d6b6f6; /* brand-purple-300 */
+  --color-blue-200: #c9a9f2;
+  --color-blue-300: #b48af0;
+  --color-blue-400: #7b3ff2; /* brand-purple */
+  --color-blue-500: #5645d4; /* primary */
+  --color-blue-600: #4534b3; /* primary-pressed */
+  --color-blue-700: #3a2a99; /* primary-deep */
+  --color-blue-800: #391c57; /* brand-purple-800 */
+  --color-blue-900: #2c1544;
+}
+/* newsprint · 报纸（Typora 内置出版印刷风） */
+[data-qv-preset="newsprint-press"] {
+  --color-stone-50: #f7f4ec;
+  --color-stone-100: #f1edde;
+  --color-stone-200: #e6e0cc;
+  --color-stone-300: #d2c9ac;
+  --color-stone-400: #9a9178;
+  --color-stone-500: #7a7258;
+  --color-stone-600: #5d5741;
+  --color-stone-700: #4c4735;
+  --color-stone-800: #2e2b20;
+  --color-stone-900: #202b33;
+  --color-blue-50: #f6e8e8;
+  --color-blue-100: #eed3d3;
+  --color-blue-300: #d9a1a1;
+  --color-blue-500: #a52a2a;
+  --color-blue-600: #872020;
+  --color-blue-700: #6b1818;
+}
+
+/* ---- 暗色基础变量（默认「现代简约」暗色 = 原 stone 暗阶） ---- */
+.dark {
+  color-scheme: dark;
+  --d-bg: #1c1917; /* body 底 / stone-50 底 */
+  --d-panel: #292524; /* bg-white → 面板 */
+  --d-sunken: #44403c; /* bg-stone-200 / hover 底 */
+  --d-border: #44403c;
+  --d-border2: #57534e;
+  --d-text: #e7e5e4;
+  --d-text-mid: #d6d3d1;
+  --d-text-dim: #a8a29e;
+  --d-blue: #0a84fe; /* 主按钮 bg-blue-500/600 */
+  --d-blue-deep: #0063d1;
+  --d-blue-soft: #16273d; /* blue-50 选中行 */
+  --d-blue-soft2: #1b3350; /* hover blue-100 */
+  --d-blue-deep-soft: #172554;
+  --d-blue-text: #5aa9ff;
+  --d-blue-text2: #409cff;
+  --d-blue-border: #29466b;
+  --d-blue-border2: #33517c;
+  --d-blue-border3: #1d4ed8;
+  --d-ring-blue: #1e3a8a;
+  --d-amber-soft: #451a03;
+  --d-amber-text: #fbbf24;
+  --d-amber-hover: #78350f;
+  --d-red-soft: #450a0a;
+  --d-red-text: #f87171;
+  --d-red-text2: #ef4444;
+  --d-red-border: #7f1d1d;
+  --d-red: #dc2626;
+  --d-red-hover: #b91c1c;
+  --d-emerald: #059669;
+  --d-emerald-hover: #10b981;
+  --d-sky-soft: #082f49;
+  --d-sky-text: #38bdf8;
+  --d-purple-soft: #3b0764;
+  --d-purple-text: #d8b4fe;
+  --d-purple-border: #581c87;
+  --d-emerald-soft: #022c22;
+  --d-emerald-text: #6ee7b7;
+  --d-mark: #854d0e;
+  --d-code-bg: #0c0a09;
+}
+/* ---- 暗色配色：重定义 --d-* 变量（.dark[data-qv-preset=...]，未覆盖的变量沿用 .dark 基础值） ---- */
+/* Phycat-neon · 吸血鬼（dracula 系霓虹红紫，取自 sumruler/typora-theme-phycat） */
+.dark[data-qv-preset="phycat-neon-vampire"] {
+  --d-bg: #282a36;
+  --d-panel: #2f3240;
+  --d-sunken: #3a3d4d;
+  --d-border: #44475a;
+  --d-border2: #565a70;
+  --d-text: #f8f8f2;
+  --d-text-mid: #e2e4f0;
+  --d-text-dim: #7e8c9f;
+  --d-blue: #ff5555;
+  --d-blue-deep: #cc4444;
+  --d-blue-soft: #4d2533;
+  --d-blue-soft2: #5e2f40;
+  --d-blue-deep-soft: #3d1e29;
+  --d-blue-text: #ff8888;
+  --d-blue-text2: #ffa0a8;
+  --d-blue-border: #6b3040;
+  --d-blue-border2: #854052;
+  --d-blue-border3: #ff5555;
+  --d-ring-blue: #4d2533;
+  --d-code-bg: #1f2230;
+}
+/* Phycat-neon · 辐射（薄荷生化绿） */
+.dark[data-qv-preset="phycat-neon-radiation"] {
+  --d-bg: #1b1d1b;
+  --d-panel: #222522;
+  --d-sunken: #2c302c;
+  --d-border: #333933;
+  --d-border2: #454d45;
+  --d-text: #e6e6e6;
+  --d-text-mid: #cfd4cf;
+  --d-text-dim: #99a699;
+  --d-blue: #4cd964;
+  --d-blue-deep: #35b34c;
+  --d-blue-soft: #1e3d26;
+  --d-blue-soft2: #2a5233;
+  --d-blue-deep-soft: #17301d;
+  --d-blue-text: #6ee884;
+  --d-blue-text2: #95f0a6;
+  --d-blue-border: #2e6b3a;
+  --d-blue-border2: #3b8749;
+  --d-blue-border3: #4cd964;
+  --d-ring-blue: #1e3d26;
+  --d-code-bg: #141614;
+}
+/* Phycat-neon · 深渊（午夜蓝 + 电光青） */
+.dark[data-qv-preset="phycat-neon-abyss"] {
+  --d-bg: #0f111a;
+  --d-panel: #161a26;
+  --d-sunken: #1f2434;
+  --d-border: #1f2233;
+  --d-border2: #2e3350;
+  --d-text: #d6deeb;
+  --d-text-mid: #c0cade;
+  --d-text-dim: #7e8c9f;
+  --d-blue: #00f3ff;
+  --d-blue-deep: #00c9d6;
+  --d-blue-soft: #0e3a4a;
+  --d-blue-soft2: #135063;
+  --d-blue-deep-soft: #0b2f3c;
+  --d-blue-text: #4ff7ff;
+  --d-blue-text2: #8ffaff;
+  --d-blue-border: #146578;
+  --d-blue-border2: #1b8299;
+  --d-blue-border3: #00c9d6;
+  --d-ring-blue: #0e3a4a;
+  --d-code-bg: #0a0c12;
+}
+/* Claude-Like · 深色（暖棕暗色 · Claude Dark 氛围） */
+.dark[data-qv-preset="claude-like-dark"] {
+  --d-bg: #26221f;
+  --d-panel: #2f2a26;
+  --d-sunken: #3b352f;
+  --d-border: #3b352f;
+  --d-border2: #4d463e;
+  --d-text: #e8e2d8;
+  --d-text-mid: #d8d0c4;
+  --d-text-dim: #a89f92;
+  --d-blue: #d08a5b;
+  --d-blue-deep: #b06f45;
+  --d-blue-soft: #4a3223;
+  --d-blue-soft2: #5c402c;
+  --d-blue-deep-soft: #3c2a1d;
+  --d-blue-text: #e0996a;
+  --d-blue-text2: #e8ad82;
+  --d-blue-border: #6b4a30;
+  --d-blue-border2: #825838;
+  --d-blue-border3: #b06f45;
+  --d-ring-blue: #4a3223;
+  --d-code-bg: #1d1a17;
+}
+/* Graphite Void · 虚空（深空石墨 · 冷灰蓝） */
+.dark[data-qv-preset="graphite-void-void"] {
+  --d-bg: #17181a;
+  --d-panel: #1e2023;
+  --d-sunken: #2a2d31;
+  --d-border: #2a2d31;
+  --d-border2: #3a3e44;
+  --d-text: #c9ced4;
+  --d-text-mid: #d8dce1;
+  --d-text-dim: #8b929b;
+  --d-blue: #8fa3b8;
+  --d-blue-deep: #74899f;
+  --d-blue-soft: #2c3540;
+  --d-blue-soft2: #394656;
+  --d-blue-deep-soft: #252d36;
+  --d-blue-text: #a5bdd4;
+  --d-blue-text2: #b9cde0;
+  --d-blue-border: #3f4e5f;
+  --d-blue-border2: #50637a;
+  --d-blue-border3: #74899f;
+  --d-ring-blue: #2c3540;
+  --d-code-bg: #101114;
+}
+/* Paperglow · 夜谈（"晚间对谈，不是冰冷终端"，取自 cloudy-liu/Paperglow-Theme 暗色真实色板） */
+.dark[data-qv-preset="paperglow-evening"] {
+  --d-bg: #222120;
+  --d-panel: #2b2926;
+  --d-sunken: #38342f;
+  --d-border: #3d3936;
+  --d-border2: #4f4a44;
+  --d-text: #faf8f3;
+  --d-text-mid: #e6ded2;
+  --d-text-dim: #bdb1a4;
+  --d-blue: #d59567;
+  --d-blue-deep: #b87a50;
+  --d-blue-soft: #4a3323;
+  --d-blue-soft2: #5d4230;
+  --d-blue-deep-soft: #3e2c1e;
+  --d-blue-text: #e3a57a;
+  --d-blue-text2: #efbb95;
+  --d-blue-border: #6b4a30;
+  --d-blue-border2: #825c3d;
+  --d-blue-border3: #b87a50;
+  --d-ring-blue: #4a3323;
+  --d-code-bg: #2a2725;
+}
+/* GruvBox · 暗色（经典复古暗色） */
+.dark[data-qv-preset="gruvbox-dark"] {
+  --d-bg: #282828;
+  --d-panel: #32302f;
+  --d-sunken: #3c3836;
+  --d-border: #3c3836;
+  --d-border2: #504945;
+  --d-text: #ebdbb2;
+  --d-text-mid: #d5c4a1;
+  --d-text-dim: #bdae93;
+  --d-blue: #fabd2f;
+  --d-blue-deep: #d79921;
+  --d-blue-soft: #4a3d16;
+  --d-blue-soft2: #5c4c1c;
+  --d-blue-deep-soft: #3d3211;
+  --d-blue-text: #fabd2f;
+  --d-blue-text2: #f9d066;
+  --d-blue-border: #6b571a;
+  --d-blue-border2: #866c20;
+  --d-blue-border3: #d79921;
+  --d-ring-blue: #4a3d16;
+  --d-code-bg: #1d2021;
+}
+/* Solarized · 夜色（Ethan Schoonover 标准色板） */
+.dark[data-qv-preset="solarized-dark"] {
+  --d-bg: #002b36;
+  --d-panel: #073642;
+  --d-sunken: #0a4a5c;
+  --d-border: #16404c;
+  --d-border2: #2a5a68;
+  --d-text: #93a1a1;
+  --d-text-mid: #a9bdbd;
+  --d-text-dim: #657b83;
+  --d-blue: #268bd2;
+  --d-blue-deep: #1f6fa8;
+  --d-blue-soft: #0e3d4d;
+  --d-blue-soft2: #12495c;
+  --d-blue-deep-soft: #0a3140;
+  --d-blue-text: #6cb6e8;
+  --d-blue-text2: #8ac6ee;
+  --d-blue-border: #1f5a74;
+  --d-blue-border2: #2a7191;
+  --d-blue-border3: #268bd2;
+  --d-ring-blue: #0e3d4d;
+  --d-code-bg: #00222b;
+}
+/* Notion · 夜间（DESIGN.md 暗色 token 未给出【已知缺口】，按用户决定的
+   「深色表面 + Notion 强调色」派生：表面取自 brand-navy 系，
+   强调色沿用 Notion 紫（深底上提亮到 #6f5fe3，pressed 回到 #5645d4），
+   语义色 semantic-error #e03131 / brand-yellow #f5d75e / brand-green #1aae39。） */
+.dark[data-qv-preset="notion-dark"] {
+  --d-bg: #070f24; /* brand-navy-deep */
+  --d-panel: #0a1530; /* brand-navy */
+  --d-sunken: #16204a; /* navy 悬停（比 navy-mid 深一档，浮在面板上有层次） */
+  --d-border: #1a2a52; /* brand-navy-mid */
+  --d-border2: #2a3a66;
+  --d-text: #ffffff; /* on-dark */
+  --d-text-mid: #e8e6f0;
+  --d-text-dim: #a4a097; /* on-dark-muted */
+  --d-blue: #6f5fe3; /* 主 CTA：primary 在深底上提亮 */
+  --d-blue-deep: #5645d4; /* primary-pressed */
+  --d-blue-soft: #232055; /* 选中行（紫调） */
+  --d-blue-soft2: #2e2a6e;
+  --d-blue-deep-soft: #191640;
+  --d-blue-text: #b3a5f5;
+  --d-blue-text2: #c9bdf8;
+  --d-blue-border: #4a3a8f;
+  --d-blue-border2: #5c49ab;
+  --d-blue-border3: #6f5fe3;
+  --d-ring-blue: #232055;
+  --d-amber-soft: #4a2e08;
+  --d-amber-text: #f5d75e; /* brand-yellow */
+  --d-amber-hover: #6b4710;
+  --d-red-soft: #451a20;
+  --d-red-text: #ff8888;
+  --d-red-text2: #ff9096;
+  --d-red-border: #7f3540;
+  --d-red: #e03131; /* semantic-error */
+  --d-red-hover: #b32525;
+  --d-emerald: #1aae39; /* brand-green */
+  --d-emerald-hover: #2bc44e;
+  --d-sky-soft: #122b4a;
+  --d-sky-text: #7cc4ff;
+  --d-purple-soft: #2e2358;
+  --d-purple-text: #d6b6f6; /* brand-purple-300 */
+  --d-purple-border: #4a3a8f;
+  --d-emerald-soft: #0d3a1e;
+  --d-emerald-text: #7ee2a0;
+  --d-mark: #6b5a1e;
+  --d-code-bg: #070f24;
+}
+/* night · 暗夜（Typora 内置夜间主题真实色板） */
+.dark[data-qv-preset="night-night"] {
+  --d-bg: #363b40;
+  --d-panel: #2e3033;
+  --d-sunken: #474d54;
+  --d-border: #474d54;
+  --d-border2: #5a6167;
+  --d-text: #b8bfc6;
+  --d-text-mid: #c9ced4;
+  --d-text-dim: #8a929a;
+  --d-blue: #6dc1e7;
+  --d-blue-deep: #4a89dc;
+  --d-blue-soft: #2a4459;
+  --d-blue-soft2: #35597a;
+  --d-blue-deep-soft: #1f3547;
+  --d-blue-text: #a3d5fe;
+  --d-blue-text2: #bfe0ff;
+  --d-blue-border: #31567a;
+  --d-blue-border2: #3f6d99;
+  --d-blue-border3: #4a89dc;
+  --d-ring-blue: #2a4459;
+  --d-code-bg: #26292d;
+}
+
+/* ---- 暗色映射：工具类 → --d-* 变量（组件类名零改动） ---- */
+.dark body {
+  background-color: var(--d-bg);
+  color: var(--d-text);
+}
+.dark .bg-white { background-color: var(--d-panel); }
+.dark .bg-stone-50 { background-color: var(--d-bg); }
+.dark .bg-stone-100 { background-color: var(--d-panel); }
+.dark .bg-stone-200 { background-color: var(--d-sunken); }
+.dark .text-stone-900 { color: var(--d-text); }
+.dark .text-stone-800 { color: var(--d-text); }
+.dark .text-stone-700 { color: var(--d-text-mid); }
+.dark .text-stone-600 { color: var(--d-text-dim); }
+.dark .text-stone-500 { color: var(--d-text-dim); }
+.dark .border-stone-100 { border-color: var(--d-border); }
+.dark .border-stone-200 { border-color: var(--d-border); }
+.dark .border-stone-300 { border-color: var(--d-border2); }
+/* v0.30.6：必须覆盖全部子元素（含第一个）。v0.30.4 用「有前驱兄弟」选择器漏掉了第一个子元素：
+   Tailwind v4 的 divide-y 给除末位外的子元素画 border-bottom，第 1 题恰好拿到未换色的浅色底边，
+   暗色下变成第 1 题后面一条亮白线（浅色下本来就是浅色所以看不出） */
+.dark .divide-stone-100 > :not([hidden]) { border-color: var(--d-border); }
+.dark .divide-stone-200 > :not([hidden]) { border-color: var(--d-border); }
+.dark .hover\:bg-stone-50:hover { background-color: var(--d-sunken); }
+.dark .hover\:bg-stone-100:hover { background-color: var(--d-sunken); }
+/* 浅色语义块的暗色对应 */
+.dark .bg-blue-50 { background-color: var(--d-blue-soft); }
+.dark .text-blue-700 { color: var(--d-blue-text2); }
+.dark .text-blue-600 { color: var(--d-blue-text); }
+.dark .border-blue-300 { border-color: var(--d-blue-border2); }
+.dark .hover\:bg-blue-100:hover { background-color: var(--d-blue-soft2); }
+.dark .bg-blue-500 { background-color: var(--d-blue); }
+.dark .bg-blue-600 { background-color: var(--d-blue-deep); }
+.dark .hover\:bg-blue-600:hover { background-color: var(--d-blue-deep); }
+.dark .bg-amber-50 { background-color: var(--d-amber-soft); }
+.dark .text-amber-700 { color: var(--d-amber-text); }
+.dark .text-amber-600 { color: var(--d-amber-text); }
+.dark .hover\:bg-amber-100:hover { background-color: var(--d-amber-hover); }
+.dark .bg-red-50 { background-color: var(--d-red-soft); }
+.dark .text-red-600 { color: var(--d-red-text); }
+.dark .text-red-500 { color: var(--d-red-text2); }
+.dark .border-red-200 { border-color: var(--d-red-border); }
+.dark .hover\:bg-red-50:hover { background-color: var(--d-red-border); }
+.dark .bg-emerald-600 { background-color: var(--d-emerald); }
+.dark .bg-sky-50 { background-color: var(--d-sky-soft); }
+.dark .text-sky-500 { color: var(--d-sky-text); }
+.dark mark { background-color: var(--d-mark); color: inherit; }
+/* v0.30.4 <hr>：题目正文里的 --- 会渲染成 hr；默认边框色跟 currentColor 走，
+   暗色下变成亮白线（浅色下则是低调的灰），显式定死为主题分隔色 */
+.qv-md hr, .qv-md-lite hr { border: none; border-top: 1px solid var(--color-stone-200); margin: 0.5rem 0; }
+.dark .qv-md hr, .dark .qv-md-lite hr { border-top-color: var(--d-border); }
+/* 带透明度的同款工具类（Tailwind v4 会生成独立类名，主映射匹配不到） */
+.dark .bg-stone-50\/40,
+.dark .bg-stone-50\/80 { background-color: var(--d-bg); }
+.dark .bg-stone-100\/80,
+.dark .bg-stone-200\/80 { background-color: var(--d-sunken); }
+.dark .bg-stone-800\/70,
+.dark .bg-stone-800\/90 { background-color: var(--d-panel); }
+.dark .border-stone-200\/70,
+.dark .border-stone-200\/80,
+.dark .border-stone-200\/90 { border-color: var(--d-border); }
+.dark .border-blue-100 { border-color: var(--d-blue-border); }
+.dark .border-blue-200 { border-color: var(--d-blue-border); }
+.dark .border-blue-800 { border-color: var(--d-blue-border3); }
+.dark .bg-blue-950\/50 { background-color: var(--d-blue-deep-soft); }
+.dark .ring-blue-100 { --tw-ring-color: var(--d-ring-blue); }
+.dark .ring-blue-900 { --tw-ring-color: var(--d-blue-border3); }
+.dark .focus\:ring-blue-100:focus { --tw-ring-color: var(--d-ring-blue); }
+.dark .border-amber-100 { border-color: var(--d-amber-hover); }
+.dark .border-purple-100 { border-color: var(--d-purple-border); }
+.dark .border-emerald-100 { border-color: var(--d-emerald-soft); }
+.dark .bg-purple-50 { background-color: var(--d-purple-soft); }
+.dark .text-purple-700 { color: var(--d-purple-text); }
+.dark .bg-emerald-50 { background-color: var(--d-emerald-soft); }
+.dark .text-emerald-700 { color: var(--d-emerald-text); }
+/* v0.30.3 TexEditor 语法高亮 token 的暗色对应（正文编辑器叠层 pre 用这些色，
+   此前 emerald-800/rose-600/blue-500 无映射，暗色下深绿深红压在深底上≈不可见） */
+.dark .text-emerald-800 { color: var(--d-emerald-text); }
+.dark .text-rose-600 { color: #fb7185; }
+.dark .text-blue-500 { color: #60a5fa; }
+.dark textarea, .dark input, .dark select { caret-color: #d4d4d8; }
+/* v0.30.5 TexEditor 叠层输入框必须保持透明底（文字透明、靠底下 pre 显色），
+   否则 .dark textarea 的深色实底会盖住高亮层，暗色下正文看似空白 */
+.dark textarea.qv-tex-input { background-color: transparent; }
+.dark .bg-blue-50\/70 { background-color: var(--d-blue-soft); }
+
+/* ---- v0.40.8 全量审查补映射：组件实际使用、但此前没有暗色对应的工具类 ----
+   未映射的类在暗色下保留浅色色板值，会刺眼或不可读；这里按语义归入 --d-*。
+   对全部暗色预设同时生效（预设未覆盖的 --d-* 沿用 .dark 基础值）。 */
+/* 中性阶 */
+.dark .text-stone-400 { color: var(--d-text-dim); }
+.dark .text-stone-300 { color: var(--d-text-dim); }
+.dark .bg-stone-300 { background-color: var(--d-border2); }
+.dark .bg-stone-300\/70 { background-color: var(--d-border2); }
+.dark .bg-stone-200\/90,
+.dark .bg-stone-200\/70 { background-color: var(--d-sunken); }
+.dark .bg-stone-700 { background-color: var(--d-border2); }
+.dark .bg-stone-800 { background-color: var(--d-code-bg); }
+.dark .bg-stone-600 { background-color: var(--d-border2); }
+.dark .border-stone-50 { border-color: var(--d-border); }
+.dark .border-stone-200\/60 { border-color: var(--d-border); }
+.dark .border-stone-700\/60 { border-color: var(--d-border2); }
+/* 蓝阶（主按钮/链接/选中行的次级变体） */
+.dark .bg-blue-100 { background-color: var(--d-blue-soft2); }
+.dark .bg-blue-300 { background-color: var(--d-blue-border2); }
+.dark .bg-blue-400 { background-color: var(--d-blue); }
+.dark .bg-blue-400\/80 { background-color: var(--d-blue); }
+.dark .bg-blue-500\/70 { background-color: var(--d-blue); }
+.dark .bg-blue-600\/80 { background-color: var(--d-blue-deep); }
+.dark .text-blue-300 { color: var(--d-blue-text2); }
+.dark .text-blue-400 { color: var(--d-blue-text); }
+.dark .text-blue-500\/50,
+.dark .text-blue-500\/60 { color: var(--d-blue-text); }
+.dark .border-blue-400 { border-color: var(--d-blue-border2); }
+.dark .border-blue-500 { border-color: var(--d-blue-border3); }
+.dark .hover\:bg-blue-700:hover { background-color: var(--d-blue-deep); }
+.dark .ring-blue-200 { --tw-ring-color: var(--d-blue-border); }
+.dark .ring-blue-500 { --tw-ring-color: var(--d-blue-border3); }
+.dark .accent-blue-600 { accent-color: var(--d-blue); }
+/* 琥珀阶（难度星标/校验警示/拖放指示/进度条） */
+.dark .text-amber-200 { color: var(--d-text-dim); } /* 未点亮星标在暗底改灰 */
+.dark .text-amber-400 { color: var(--d-amber-text); }
+.dark .text-amber-500 { color: var(--d-amber-text); }
+.dark .text-amber-500\/80 { color: var(--d-amber-text); }
+.dark .text-amber-600\/80 { color: var(--d-amber-text); }
+.dark .text-amber-800 { color: var(--d-amber-text); }
+.dark .bg-amber-100 { background-color: var(--d-amber-hover); }
+.dark .bg-amber-200\/60 { background-color: var(--d-amber-hover); }
+.dark .bg-amber-400 { background-color: var(--d-amber-text); }
+.dark .bg-amber-400\/70 { background-color: var(--d-amber-hover); }
+.dark .bg-amber-50\/60 { background-color: var(--d-amber-soft); }
+.dark .bg-amber-500 { background-color: var(--d-amber-text); }
+.dark .bg-amber-600 { background-color: var(--d-amber-hover); }
+.dark .border-amber-200 { border-color: var(--d-amber-hover); }
+.dark .border-amber-300 { border-color: var(--d-amber-hover); }
+.dark .ring-amber-400 { --tw-ring-color: var(--d-amber-text); }
+/* 红阶（危险操作/校验错误） */
+.dark .bg-red-100 { background-color: var(--d-red-soft); }
+.dark .bg-red-400 { background-color: var(--d-red-hover); }
+.dark .bg-red-500 { background-color: var(--d-red); }
+.dark .text-red-400 { color: var(--d-red-text2); }
+.dark .border-red-300,
+.dark .border-red-400 { border-color: var(--d-red-border); }
+/* 绿阶（成功态） */
+.dark .bg-emerald-500 { background-color: var(--d-emerald-hover); }
+.dark .border-emerald-600 { border-color: var(--d-emerald); }
+.dark .text-emerald-400 { color: var(--d-emerald-text); }
+.dark .text-emerald-600 { color: var(--d-emerald-text); }
+/* 天蓝/紫阶 */
+.dark .text-sky-400,
+.dark .text-sky-600,
+.dark .text-sky-700 { color: var(--d-sky-text); }
+.dark .border-sky-100 { border-color: var(--d-sky-soft); }
+/* 表单控件：透明底在暗面板上看不见，给深色底 + 浅色字（checkbox/radio 不动） */
+.dark input[type="text"],
+.dark input[type="password"],
+.dark input[type="number"],
+.dark input:not([type]),
+.dark textarea,
+.dark select {
+  background-color: var(--d-bg);
+  color: var(--d-text);
+}
+/* Markdown 正文 */
+.dark .qv-md code:not(pre code) { background-color: var(--d-sunken); }
+.dark .qv-md pre { background-color: var(--d-code-bg); }
+.dark .qv-md img { border-color: var(--d-border); }
+.dark .qv-md-lite { color: var(--d-text-mid); }
+.dark .qv-md-lite pre { background-color: var(--d-panel); }
+.dark .qv-md-lite code:not(pre code) { background-color: var(--d-panel); }
+
+/* ---- Notion 预设专属几何规范（DESIGN.md：按钮 rounded.md=8px 矩形非 pill、
+   卡片 rounded.lg=12px、输入框/搜索 rounded.md=8px、紫色选区、Notion-Sans 字体栈）
+   只作用于 notion 预设，其他主题外观零影响。选择器挂在 html[data-qv-preset] 上，
+   特异度高于组件里的单个工具类。 */
+html[data-qv-preset="notion-light"] button:not([class*="rounded-full"]):not([class*="rounded-lg"]):not([class*="rounded-xl"]),
+html[data-qv-preset="notion-dark"] button:not([class*="rounded-full"]):not([class*="rounded-lg"]):not([class*="rounded-xl"]) {
+  border-radius: 8px; /* rounded.md */
+}
+/* 卡片（bg-white + rounded-lg 的白底容器）→ rounded.lg = 12px；按钮/输入框排除 */
+html[data-qv-preset="notion-light"] .rounded-lg:not(button):not(input):not(textarea):not(select):not([class*="rounded-full"])[class*="bg-white"],
+html[data-qv-preset="notion-dark"] .rounded-lg:not(button):not(input):not(textarea):not(select):not([class*="rounded-full"])[class*="bg-white"] {
+  border-radius: 12px;
+}
+/* 表单控件 → 8px（qv-tex-input 是 TexEditor 透明叠层，圆角必须与底下 pre 完全一致，排除） */
+html[data-qv-preset="notion-light"] input:not(.qv-tex-input):not([type="checkbox"]):not([type="radio"]),
+html[data-qv-preset="notion-dark"] input:not(.qv-tex-input):not([type="checkbox"]):not([type="radio"]),
+html[data-qv-preset="notion-light"] select,
+html[data-qv-preset="notion-dark"] select,
+html[data-qv-preset="notion-light"] textarea:not(.qv-tex-input),
+html[data-qv-preset="notion-dark"] textarea:not(.qv-tex-input) {
+  border-radius: 8px;
+}
+/* 文字选区 → Notion 紫；字体栈 Inter 优先（Notion Sans 为 Inter 系） */
+html[data-qv-preset="notion-light"] ::selection,
+html[data-qv-preset="notion-dark"] ::selection {
+  background: rgba(86, 69, 212, 0.18);
+}
+html[data-qv-preset="notion-light"] body,
+html[data-qv-preset="notion-dark"] body {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+
+/* 导入进度：页面上的扫描光带动画 */
+@keyframes qv-scan-band {
+  0% {
+    transform: translateY(-130%);
+  }
+  100% {
+    transform: translateY(560%);
+  }
+}
+
+/* v0.28.2 候选题池展开收起：高度 + 淡入 */
+@keyframes qv-expand {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.qv-expand {
+  animation: qv-expand 0.22s ease-out;
+}
+
+/* v0.41.1 拖拽期间全局禁选字：拖动只拖整张卡片，不允许跨卡片/UI 拖选文字（结束后自动恢复） */
+body.qv-dragging,
+body.qv-dragging * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+
+/* v0.42.0 控件区禁拖选（题库管理/组卷工作台）：树、按钮、徽标等拖过不再选中文字；
+   真正的内容区（输入框、Markdown 正文、题目摘要）显式放开，保持可选中可复制 */
+.qv-nosel,
+.qv-nosel * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.qv-nosel :is(input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]),
+.qv-nosel :is(input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]) *,
+.qv-nosel .qv-md,
+.qv-nosel .qv-md *,
+.qv-nosel .qv-md-lite,
+.qv-nosel .qv-md-lite * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* v0.42.1 连内容文字一起禁选（组卷工作台候选池条目）：覆盖上面的内容例外 */
+.qv-nosel-all,
+.qv-nosel-all * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}

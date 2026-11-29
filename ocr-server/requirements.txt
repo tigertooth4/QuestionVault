@@ -1,0 +1,5 @@
+# QuestionVault OCR 服务依赖（Python 3.10–3.12）
+# 安装：pip install -r requirements.txt
+# CPU 版 paddlepaddle 即可；如需 GPU 自行换成 paddlepaddle-gpu。
+paddlepaddle>=3.0.0
+paddleocr>=3.7.0

@@ -1,0 +1,618 @@
+import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, type AssistantConfig, type LlmConfig, type OcrConfig, type OcrStatus } from "../lib/api";
+import { APP_VERSION } from "../lib/version";
+import {
+  getCompactNav,
+  getScheme,
+  getTheme,
+  setCompactNav,
+  setScheme,
+  setTheme,
+  THEMES,
+  themeInfo,
+} from "../lib/theme";
+import DraggableModal from "./DraggableModal";
+import TemplateManagerTab from "./TemplateManagerTab";
+import { IconBackground, IconFolder, IconSearch, IconSend, IconSparkles } from "./icons";
+
+const emptyLlm: LlmConfig = {
+  base_url: "https://api.openai.com/v1",
+  api_key: "",
+  model: "gpt-4o-mini",
+  vision_model: "gpt-4o-mini",
+  embedding_model: "text-embedding-3-small",
+  embedding_base_url: "",
+  embedding_api_key: "",
+  dedup_drop_threshold: 0.98,
+  dedup_flag_threshold: 0.8,
+};
+
+/** v0.32.0 智能助手：全部留空 = 沿用「大模型」标签页的配置 */
+const emptyAssistant: AssistantConfig = { base_url: "", api_key: "", model: "" };
+
+const emptyOcr: OcrConfig = {
+  mode: "paddle_cloud",
+  cloud_api_url: "",
+  cloud_token: "",
+  pipeline: "PP-StructureV3",
+  python_path: "",
+  server_url: "",
+  startup_timeout_secs: 600,
+};
+
+const OCR_MODES = [
+  { value: "paddle_cloud", label: "PaddleOCR 云服务（默认，按页计费 / 限时免费）" },
+  { value: "paddle", label: "本地 PaddleOCR（约 3GB 磁盘、纯 CPU、数据不出机）" },
+  { value: "vision_llm", label: "视觉大模型" },
+];
+
+type TabId = "appearance" | "llm" | "assistant" | "ocr" | "templates";
+
+/** v0.40.10 改为 macOS 系统设置式竖排侧栏（图标 + 标签，选中高亮） */
+const TABS: { id: TabId; label: string; icon: typeof IconBackground }[] = [
+  { id: "appearance", label: "外观", icon: IconBackground },
+  { id: "llm", label: "大模型", icon: IconSparkles },
+  { id: "assistant", label: "助手", icon: IconSend },
+  { id: "ocr", label: "OCR", icon: IconSearch },
+  { id: "templates", label: "模版", icon: IconFolder },
+];
+
+export default function SettingsModal({
+  onClose,
+  onSaved,
+}: {
+  onClose: () => void;
+  /** embReset = true 表示 embedding 配置变了、旧相似索引已自动清空，需要重算 */
+  onSaved: (embReset: boolean) => void;
+}) {
+  const [tab, setTab] = useState<TabId>("appearance");
+  const [llm, setLlm] = useState<LlmConfig>(emptyLlm);
+  const [assistant, setAssistant] = useState<AssistantConfig>(emptyAssistant);
+  const [ocr, setOcr] = useState<OcrConfig>(emptyOcr);
+  /** v0.35.1 保存时必须带回，否则会被清空（serde default [] 覆盖） */
+  const [customSources, setCustomSources] = useState<string[]>([]);
+  /** Python 开关即时保存的反馈提示 */
+  const [pythonSaved, setPythonSaved] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<string | null>(null);
+  const [ocrStatus, setOcrStatus] = useState<OcrStatus | null>(null);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrMsg, setOcrMsg] = useState<string | null>(null);
+  // 外观：Typora 主题 + 主题内配色、导航栏紧凑模式，均为界面偏好存 localStorage
+  const [themeId, setThemeIdState] = useState(getTheme);
+  const [schemeId, setSchemeIdState] = useState(getScheme);
+  const [compact, setCompact] = useState(getCompactNav);
+
+  const theme = themeInfo(themeId);
+  const schemes = theme.schemes;
+
+  useEffect(() => {
+    api.getSettings().then((s) => {
+      if (s.llm) setLlm({ ...emptyLlm, ...s.llm });
+      if (s.assistant) setAssistant({ ...emptyAssistant, ...s.assistant });
+      if (s.ocr) setOcr({ ...emptyOcr, ...s.ocr });
+      if (s.custom_sources) setCustomSources(s.custom_sources);
+    }).catch(() => {});
+    api.ocrStatus().then(setOcrStatus).catch(() => {});
+  }, []);
+
+  const save = async () => {
+    const embReset = await api.saveSettings({ llm, assistant, ocr, custom_sources: customSources });
+    onSaved(embReset);
+    onClose();
+  };
+
+  const test = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const r = await api.testLlm(llm);
+      setTestResult(`连接成功：${r}`);
+    } catch (e) {
+      setTestResult(`连接失败：${e}`);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const ocrStart = async () => {
+    setOcrBusy(true);
+    setOcrMsg("正在启动 OCR 服务（首次运行需下载模型，可能需要数分钟）…");
+    try {
+      const st = await api.ocrStart();
+      setOcrStatus(st);
+      setOcrMsg(st.error ? `启动失败：${st.error}` : `服务就绪：${st.url}（${st.pipeline ?? ""}）`);
+    } catch (e) {
+      setOcrMsg(`启动失败：${e}`);
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
+  const ocrTest = async () => {
+    const f = await open({ title: "选择测试图片", filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }] });
+    if (!f) return;
+    setOcrBusy(true);
+    setOcrMsg("正在进行 OCR 测试…");
+    try {
+      const md = await api.ocrTest(String(f));
+      setOcrMsg(`测试成功，转写结果：${md.slice(0, 120)}${md.length > 120 ? "…" : ""}`);
+    } catch (e) {
+      setOcrMsg(`测试失败：${e}`);
+    } finally {
+      setOcrBusy(false);
+    }
+  };
+
+  const input = (
+    label: string,
+    value: string | null | undefined,
+    onChange: (v: string) => void,
+    placeholder = "",
+    password = false,
+  ) => (
+    <label className="block">
+      <span className="text-xs text-stone-500">{label}</span>
+      <input
+        type={password ? "password" : "text"}
+        value={value ?? ""}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full px-3 py-2 border border-stone-300 rounded text-sm font-mono"
+      />
+    </label>
+  );
+
+  return (
+    <DraggableModal
+      title="设置"
+      subtitle={`v${APP_VERSION}`}
+      onClose={onClose}
+      width={660}
+      maxHeight="88vh"
+    >
+      {/* v0.40.10 macOS 系统设置式构型：左侧竖排标签栏 + 右侧内容区。
+          主体固定高度（shrink-0：flex-basis 0% 会覆盖内联 height，不能用 flex-1）
+          → 切换标签页对话框总大小不变；内容区各自上下滚屏 */}
+      <div className="shrink-0 min-h-0 flex h-[540px]">
+        {/* 侧栏 */}
+        <nav className="w-40 shrink-0 border-r border-stone-200/80 p-2 space-y-0.5 overflow-y-auto">
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm transition-colors ${
+                  active
+                    ? "bg-stone-800 text-white font-medium"
+                    : "text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                {t.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* 内容区：显示不下时上下滚动 */}
+        <div className="flex-1 min-w-0 overflow-y-auto px-4 py-4">
+        {/* ================= 外观 ================= */}
+        {tab === "appearance" && (
+          <div className="space-y-5">
+            <section className="space-y-2">
+              <h3 className="text-sm text-stone-600 font-medium">主题</h3>
+              <div className="grid grid-cols-2 gap-2">
+                {THEMES.map((t) => {
+                  const active = themeId === t.id;
+                  const [c1, c2, c3] = t.schemes[0].swatch;
+                  return (
+                    <button
+                      key={t.id}
+                      onClick={() => {
+                        setThemeIdState(t.id);
+                        setSchemeIdState(t.schemes[0].id);
+                        setTheme(t.id); // 立即生效（配色落到该主题第一个）
+                      }}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-left transition-colors ${
+                        active
+                          ? "border-blue-500 bg-blue-50/70 ring-1 ring-blue-500"
+                          : "border-stone-200 hover:border-stone-300 hover:bg-stone-50"
+                      }`}
+                    >
+                      <span className="flex -space-x-1.5 shrink-0">
+                        {[c1, c2, c3].map((c, i) => (
+                          <span
+                            key={i}
+                            className="w-4 h-4 rounded-full border border-white shadow-sm"
+                            style={{ backgroundColor: c, zIndex: 3 - i }}
+                          />
+                        ))}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium truncate">{t.label}</span>
+                        <span className="block text-[11px] text-stone-400 truncate">
+                          {t.desc} · {t.schemes.length} 款配色
+                        </span>
+                      </span>
+                      {active && <span className="ml-auto text-blue-500 text-xs shrink-0">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="space-y-2">
+              <h3 className="text-sm text-stone-600 font-medium">
+                配色 <span className="text-stone-400 font-normal">「{theme.label}」</span>
+              </h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                {schemes.map((s) => {
+                  const active = schemeId === s.id;
+                  const [c1, c2, c3] = s.swatch;
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => {
+                        setSchemeIdState(s.id);
+                        setScheme(s.id); // 立即生效
+                      }}
+                      className={`flex items-center gap-1.5 pl-1.5 pr-2.5 py-1.5 rounded-full border text-xs transition-colors ${
+                        active
+                          ? "border-blue-500 bg-blue-50/70 ring-1 ring-blue-500"
+                          : "border-stone-200 hover:border-stone-300 hover:bg-stone-50"
+                      }`}
+                    >
+                      <span className="flex -space-x-1 shrink-0">
+                        {[c1, c2, c3].map((c, i) => (
+                          <span
+                            key={i}
+                            className="w-3.5 h-3.5 rounded-full border border-white shadow-sm"
+                            style={{ backgroundColor: c, zIndex: 3 - i }}
+                          />
+                        ))}
+                      </span>
+                      {s.label}
+                      <span className="text-stone-400">
+                        {s.kind === "light" ? "亮" : s.kind === "dark" ? "暗" : "自动"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-stone-400">
+                同时提供亮/暗配色的主题可选「跟随系统」，随 macOS 外观实时切换。
+              </p>
+            </section>
+
+            <section className="space-y-2">
+              <h3 className="text-sm text-stone-600 font-medium">布局</h3>
+              <label className="flex items-center gap-1.5 text-xs cursor-pointer" title="左栏功能导航只显示图标，不显示文字（悬停可看提示）">
+                <input
+                  type="checkbox"
+                  checked={compact}
+                  onChange={(e) => {
+                    setCompact(e.target.checked);
+                    setCompactNav(e.target.checked);
+                  }}
+                />
+                紧凑模式（左栏只显示图标）
+              </label>
+            </section>
+          </div>
+        )}
+
+        {/* ================= 大模型 ================= */}
+        {tab === "llm" && (
+          <div className="space-y-2">
+            <h3 className="text-sm text-stone-600 font-medium">大模型（OpenAI 兼容接口）</h3>
+            <p className="text-xs text-stone-400">
+              用于题目分段、结构化（知识点/难度/答案）、embedding；「视觉大模型」OCR 模式时还用于图片转写。
+            </p>
+            {input("Base URL", llm.base_url, (v) => setLlm({ ...llm, base_url: v }), "https://api.openai.com/v1")}
+            {input("API Key", llm.api_key, (v) => setLlm({ ...llm, api_key: v }), "sk-...", true)}
+            {input("结构化模型", llm.model, (v) => setLlm({ ...llm, model: v }), "如 gpt-4o-mini / deepseek-chat")}
+            {input("视觉转写模型", llm.vision_model, (v) => setLlm({ ...llm, vision_model: v }), "需支持图片输入")}
+            {input("Embedding 模型", llm.embedding_model, (v) => setLlm({ ...llm, embedding_model: v }), "如 text-embedding-3-small")}
+            {input(
+              "Embedding 接口地址（可留空）",
+              llm.embedding_base_url,
+              (v) => setLlm({ ...llm, embedding_base_url: v }),
+              "留空 = 用上面的 Base URL；DeepSeek 无 embedding 接口，需另配（如 OpenAI / SiliconFlow）",
+            )}
+            {input(
+              "Embedding API Key（可留空）",
+              llm.embedding_api_key,
+              (v) => setLlm({ ...llm, embedding_api_key: v }),
+              "留空 = 用上面的 API Key",
+              true,
+            )}
+            {/* v0.41.0：换 embedding 配置的后续动作 + 本地免费方案 */}
+            <p className="text-xs text-stone-400 leading-relaxed">
+              更换 embedding 模型/接口后，旧相似索引会<b>自动清空</b>，保存后按提示点题库管理页的「重算相似索引」重建即可。
+              本地免费方案：用 Ollama 跑 <span className="font-mono">bge-m3</span> 后，Embedding 接口地址填{" "}
+              <span className="font-mono">http://localhost:11434/v1</span>、Embedding 模型填{" "}
+              <span className="font-mono">bge-m3</span>、API Key 随便填。
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="text-xs text-stone-500">查重·自动丢弃阈值</span>
+                <input
+                  type="number" min={0.5} max={1} step={0.01}
+                  value={llm.dedup_drop_threshold ?? 0.98}
+                  onChange={(e) =>
+                    setLlm({ ...llm, dedup_drop_threshold: e.target.value === "" ? null : Number(e.target.value) })
+                  }
+                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs text-stone-500">查重·疑似标记阈值</span>
+                <input
+                  type="number" min={0.5} max={1} step={0.01}
+                  value={llm.dedup_flag_threshold ?? 0.8}
+                  onChange={(e) =>
+                    setLlm({ ...llm, dedup_flag_threshold: e.target.value === "" ? null : Number(e.target.value) })
+                  }
+                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm font-mono"
+                />
+              </label>
+            </div>
+            <p className="text-xs text-stone-400">
+              导入语义查重：相似度 ≥"自动丢弃"阈值的题直接去除；"疑似标记"~ 丢弃之间进待确认队列标黄签，由人工确认。默认 0.98 / 0.80。
+            </p>
+            {/* v0.41.1：查重 LLM 终审（LLM-as-a-judge）开关 */}
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={llm.dedup_judge_enabled ?? false}
+                onChange={(e) => setLlm({ ...llm, dedup_judge_enabled: e.target.checked })}
+              />
+              <span className="text-xs text-stone-600">查重 LLM 终审（推荐）</span>
+            </label>
+            <p className="text-xs text-stone-400 leading-relaxed">
+              开启后，导入查重对疑似/丢弃带的候选对请大模型三分类（同题/变体/不同题）：确认同题自动去重、确认不同题摘除标记，变体与低置信照旧留人工；调用失败自动回落阈值判定，不阻断导入。
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={test}
+                disabled={testing || !llm.api_key}
+                className="px-3 py-1.5 rounded border border-stone-300 text-xs hover:bg-stone-50 disabled:opacity-50"
+              >
+                {testing ? "测试中…" : "测试连接"}
+              </button>
+              {testResult && (
+                <span className={`text-xs ${testResult.startsWith("连接成功") ? "text-emerald-600" : "text-red-500"}`}>
+                  {testResult}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================= 智能助手（v0.32.0） ================= */}
+        {tab === "assistant" && (
+          <div className="space-y-2">
+            <h3 className="text-sm text-stone-600 font-medium">题库助手（对话模型）</h3>
+            <p className="text-xs text-stone-400">
+              左栏「题库助手」的对话模型。全部留空 = 沿用「大模型」标签页的配置；也可单独指定更强的模型（批量改写等复杂任务更稳）。
+            </p>
+            {input("Base URL（可留空）", assistant.base_url, (v) => setAssistant({ ...assistant, base_url: v }), "留空 = 用大模型配置的 Base URL")}
+            {input("API Key（可留空）", assistant.api_key, (v) => setAssistant({ ...assistant, api_key: v }), "留空 = 用大模型配置的 API Key", true)}
+            {input("助手模型（可留空）", assistant.model, (v) => setAssistant({ ...assistant, model: v }), "如 deepseek-chat / gpt-4o-mini")}
+
+            <h3 className="text-sm text-stone-600 font-medium pt-2">写权限（v0.34.0）</h3>
+            <p className="text-xs text-stone-400">
+              助手可修改题库文件（改元数据/正文、移动、重命名、删除、整理图片）。删除类操作永远需要确认。
+            </p>
+            {/* 权限模式 */}
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-stone-500 shrink-0 w-24">权限模式</label>
+              <select
+                value={assistant.write_mode ?? "ask"}
+                onChange={(e) => setAssistant({ ...assistant, write_mode: e.target.value })}
+                className="flex-1 px-2 py-1.5 rounded border border-stone-300 text-sm bg-white"
+              >
+                <option value="ask">超量确认（推荐）：小批量直接执行，大批量弹窗确认</option>
+                <option value="yolo">全自动（YOLO）：写操作全部直接执行</option>
+                <option value="readonly">只读：不开放写工具</option>
+              </select>
+            </div>
+            {/* 免确认阈值（仅 ask 模式） */}
+            {(assistant.write_mode ?? "ask") === "ask" && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-stone-500 shrink-0 w-24">免确认上限</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={assistant.write_threshold ?? 5}
+                  onChange={(e) => {
+                    const n = Math.max(1, Math.min(100, Number(e.target.value) || 5));
+                    setAssistant({ ...assistant, write_threshold: n });
+                  }}
+                  className="w-20 px-2 py-1.5 rounded border border-stone-300 text-sm"
+                />
+                <span className="text-xs text-stone-400">题：一次写操作影响不超过该题数直接执行</span>
+              </div>
+            )}
+            {/* v0.35.0 Python 脚本执行开关；v0.35.1 改为切换即保存（免确认步「保存」，避免勾了没存） */}
+            <label className="flex items-start gap-2 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={assistant.python_enabled ?? false}
+                onChange={(e) => {
+                  const next = { ...assistant, python_enabled: e.target.checked };
+                  setAssistant(next);
+                  void api
+                    .saveSettings({ llm, assistant: next, ocr, custom_sources: customSources })
+                    .then((embReset) => {
+                      setPythonSaved(true);
+                      setTimeout(() => setPythonSaved(false), 2500);
+                      if (embReset) onSaved(true);
+                    })
+                    .catch(() => {});
+                }}
+                className="mt-0.5"
+              />
+              <span className="text-xs text-stone-600 leading-relaxed">
+                允许助手生成并执行 <span className="font-mono">run_python</span> 脚本
+                <span className="block text-stone-400">
+                  脚本在题库根目录下运行（可用 VAULT_ROOT 环境变量），最长 60 秒。ask 模式下执行前会展示脚本全文供你审查；
+                  YOLO 模式下自动执行。脚本可任意读写题库文件，请只在信任的模型配置下开启。此项<b>切换即保存生效</b>。
+                  {pythonSaved && <b className="text-emerald-600">　✓ 已保存</b>}
+                </span>
+              </span>
+            </label>
+
+            {/* git 记录方式 */}
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-stone-500 shrink-0 w-24">版本记录</label>
+              <select
+                value={assistant.git_auto_commit ? "auto" : "ask"}
+                onChange={(e) => setAssistant({ ...assistant, git_auto_commit: e.target.value === "auto" })}
+                className="flex-1 px-2 py-1.5 rounded border border-stone-300 text-sm bg-white"
+              >
+                <option value="ask">每次批量操作后询问是否提交（推荐）</option>
+                <option value="auto">自动提交：每次写操作后记入 git 历史</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={async () => {
+                  setTesting(true);
+                  setTestResult(null);
+                  const eff: LlmConfig =
+                    assistant.base_url.trim() && assistant.api_key.trim() && assistant.model.trim()
+                      ? { ...llm, base_url: assistant.base_url, api_key: assistant.api_key, model: assistant.model, vision_model: assistant.model }
+                      : llm;
+                  try {
+                    const r = await api.testLlm(eff);
+                    setTestResult(`连接成功：${r}`);
+                  } catch (e) {
+                    setTestResult(`连接失败：${e}`);
+                  } finally {
+                    setTesting(false);
+                  }
+                }}
+                disabled={testing || !(assistant.api_key.trim() ? true : llm.api_key)}
+                className="px-3 py-1.5 rounded border border-stone-300 text-xs hover:bg-stone-50 disabled:opacity-50"
+              >
+                {testing ? "测试中…" : "测试连接"}
+              </button>
+              {testResult && (
+                <span className={`text-xs ${testResult.startsWith("连接成功") ? "text-emerald-600" : "text-red-500"}`}>
+                  {testResult}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-stone-400">
+              写操作完成后可记入 git 版本历史（信息带「助手：」前缀），随时可在「版本历史」里回溯恢复。
+            </p>
+          </div>
+        )}
+
+        {/* ================= OCR ================= */}
+        {tab === "ocr" && (
+          <div className="space-y-2">
+            <h3 className="text-sm text-stone-600 font-medium">OCR 转写</h3>
+            <div className="flex gap-2">
+              {OCR_MODES.map((m) => (
+                <label key={m.value} className="flex items-center gap-1 text-xs cursor-pointer">
+                  <input
+                    type="radio"
+                    name="ocr-mode"
+                    checked={ocr.mode === m.value}
+                    onChange={() => setOcr({ ...ocr, mode: m.value })}
+                  />
+                  {m.label}
+                </label>
+              ))}
+            </div>
+
+            {ocr.mode === "paddle_cloud" && (
+              <>
+                {input("API_URL", ocr.cloud_api_url, (v) => setOcr({ ...ocr, cloud_api_url: v }), "留空即可（自动用官方任务制端点）；自建/企业端点才填，形如 …/api/v2/ocr/jobs")}
+                {input("TOKEN", ocr.cloud_token, (v) => setOcr({ ...ocr, cloud_token: v }), "access token", true)}
+                <p className="text-xs text-stone-400">
+                  官方云服务：整页转写直接输出含公式的 Markdown。按页计费，适合中小批量；大批量可换本地模式。
+                </p>
+              </>
+            )}
+
+            {ocr.mode === "paddle" && (
+              <>
+                <label className="block">
+                  <span className="text-xs text-stone-500">流水线</span>
+                  <select
+                    value={ocr.pipeline ?? "PP-StructureV3"}
+                    onChange={(e) => setOcr({ ...ocr, pipeline: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-300 rounded text-sm"
+                  >
+                    <option value="PP-StructureV3">PP-StructureV3（版面 + 公式 + 表格）</option>
+                    <option value="PaddleOCR-VL">PaddleOCR-VL（多模态大模型，质量更高）</option>
+                    <option value="PP-OCRv5">PP-OCRv5（纯文本，最快）</option>
+                  </select>
+                </label>
+                {input("Python 路径（留空用 python3）", ocr.python_path, (v) => setOcr({ ...ocr, python_path: v }), "/usr/bin/python3")}
+                {input("外部服务地址（可选，留空自动启动）", ocr.server_url, (v) => setOcr({ ...ocr, server_url: v }), "http://127.0.0.1:端口")}
+                <p className="text-xs text-stone-400">
+                  本地模式需先在 ocr-server/ 目录执行 <code className="bg-stone-100 px-1">pip install -r requirements.txt</code>。
+                  模型首次运行自动下载，之后离线可用。
+                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    onClick={ocrStart}
+                    disabled={ocrBusy}
+                    className="px-3 py-1.5 rounded bg-blue-600 text-white text-xs hover:bg-blue-500 disabled:opacity-50"
+                  >
+                    {ocrBusy ? "处理中…" : "启动服务"}
+                  </button>
+                  <button
+                    onClick={async () => { await api.ocrStop(); setOcrStatus(await api.ocrStatus().catch(() => null)); setOcrMsg("服务已停止"); }}
+                    className="px-3 py-1.5 rounded border border-stone-300 text-xs hover:bg-stone-50"
+                  >
+                    停止
+                  </button>
+                  <button
+                    onClick={ocrTest}
+                    disabled={ocrBusy}
+                    className="px-3 py-1.5 rounded border border-stone-300 text-xs hover:bg-stone-50 disabled:opacity-50"
+                  >
+                    测试（选图片）
+                  </button>
+                  {ocrStatus?.ready && (
+                    <span className="text-xs text-emerald-600">运行中：{ocrStatus.url}</span>
+                  )}
+                </div>
+                {ocrMsg && <p className="text-xs text-stone-500 bg-stone-50 rounded p-2">{ocrMsg}</p>}
+              </>
+            )}
+
+            {ocr.mode === "vision_llm" && (
+              <p className="text-xs text-stone-400">
+                使用「大模型」标签页配置的视觉大模型逐页转写。简单但按图片计费，大批量导入建议用 PaddleOCR。
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* ================= 模版（v0.30.4 从试卷管理迁入） ================= */}
+        {tab === "templates" && <TemplateManagerTab />}
+        </div>
+      </div>
+
+      <div className="flex gap-2 px-4 py-3 border-t border-stone-200 shrink-0">
+        <button onClick={save} className="px-4 py-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500">
+          保存
+        </button>
+        <button onClick={onClose} className="px-4 py-2 rounded border border-stone-300 text-sm hover:bg-stone-50">
+          取消
+        </button>
+      </div>
+    </DraggableModal>
+  );
+}

@@ -1,0 +1,19 @@
+[package]
+name = "questionvault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QuestionVault 集题 — Tauri shell"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+base64 = "0.22"
+quizvault-core = { path = "../core" }
