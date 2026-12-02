@@ -433,6 +433,9 @@ pub struct AppSettings {
     /// 「其它」来源里用户自填过的来源（新→旧），导入时自动记住，供下次直接选择
     #[serde(default)]
     pub custom_sources: Vec<String>,
+    /// v0.44.0 WebDAV 同步（None = 未配置；serde(default) 兼容旧 settings.json）
+    #[serde(default)]
+    pub webdav: Option<crate::model::WebDavConfig>,
 }
 
 /// v0.38.7 题库级配置（存 .qb/vault.json，不同步、可随手删——只是便利项）。

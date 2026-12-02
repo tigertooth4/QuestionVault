@@ -260,6 +260,17 @@ export interface AppSettings {
   assistant?: AssistantConfig | null;
   /** 「其它」里自填过的来源（新→旧），导入时自动记住 */
   custom_sources?: string[];
+  /** v0.44.0 WebDAV 同步配置（None = 未配置） */
+  webdav?: WebDavConfig | null;
+}
+
+/** v0.44.0 WebDAV 同步（密码 = 服务商「应用密码」，与 API key 一样存本机 settings.json） */
+export interface WebDavConfig {
+  server_url: string;
+  username: string;
+  password: string;
+  remote_dir?: string;
+  sync_git_dir?: boolean | null;
 }
 
 export interface OcrStatus {
@@ -432,6 +443,13 @@ export const api = {
   embedReset: () => invoke<void>("embed_reset_cmd"),
   /** 批量生成答案（后台任务）：只处理答案为空的题 */
   generateAnswersStart: (ids: string[]) => invoke<void>("generate_answers_start_cmd", { ids }),
+  // v0.44.0 WebDAV 同步
+  syncStart: (fullCheck?: boolean) => invoke<void>("sync_start_cmd", { fullCheck }),
+  syncCancel: () => invoke<void>("sync_cancel_cmd"),
+  syncTest: (cfg: WebDavConfig) => invoke<DavTestResult>("sync_test_cmd", { cfg }),
+  syncStatus: () => invoke<SyncStatusResult>("sync_status_cmd"),
+  onSyncProgress: (cb: (p: SyncProgress) => void) => onSyncProgress(cb),
+  onSyncDone: (cb: (d: SyncDone) => void) => onSyncDone(cb),
   /** 编辑时：粘贴的答案代码/文本 → Markdown 答案（无状态） */
   transcribeAnswerText: (text: string) => invoke<string>("transcribe_answer_text_cmd", { text }),
   /** 编辑时：答案截图（data URL）→ Markdown 答案（无状态） */
@@ -541,6 +559,66 @@ export async function onAnswerDone(cb: (d: AnswerDone) => void): Promise<Unliste
 /** 批量生成答案（后台任务）：只处理答案为空的题，已有答案的跳过 */
 export async function generateAnswersStart(ids: string[]): Promise<void> {
   await invoke("generate_answers_start_cmd", { ids });
+}
+
+// ---------- WebDAV 同步（v0.44.0） ----------
+
+export interface SyncProgress {
+  /** 扫描远端 / 上传 / 下载 / 冲突处理 / 同步 */
+  phase: string;
+  done: number;
+  total: number;
+  path: string;
+}
+
+export async function onSyncProgress(cb: (p: SyncProgress) => void): Promise<UnlistenFn> {
+  return listen<SyncProgress>("sync-progress", (e) => cb(e.payload));
+}
+
+export interface SyncDone {
+  ok: boolean;
+  cancelled?: boolean;
+  uploaded?: number;
+  downloaded?: number;
+  unchanged?: number;
+  conflicts?: string[];
+  errors?: string[];
+  error?: string;
+}
+
+export async function onSyncDone(cb: (d: SyncDone) => void): Promise<UnlistenFn> {
+  return listen<SyncDone>("sync-done", (e) => cb(e.payload));
+}
+
+/** 立即同步（后台任务）；配置未填时后端报错。fullCheck = 全量校验远端（慢，按需） */
+export async function syncStart(fullCheck?: boolean): Promise<void> {
+  await invoke("sync_start_cmd", { fullCheck });
+}
+
+export async function syncCancel(): Promise<void> {
+  await invoke("sync_cancel_cmd");
+}
+
+export interface DavTestResult {
+  ok: boolean;
+  message: string;
+}
+
+/** 测试 WebDAV 连接（入参为当前表单值，不保存、不改远端数据） */
+export async function syncTest(cfg: WebDavConfig): Promise<DavTestResult> {
+  return invoke<DavTestResult>("sync_test_cmd", { cfg });
+}
+
+/** v0.44.5 当前题库与远端的同步状态（打开题库时检查；顶栏同步按钮据此换图标） */
+export interface SyncStatusResult {
+  state: "synced" | "pending" | "unconfigured" | "error";
+  uploads: number;
+  downloads: number;
+  message: string;
+}
+
+export async function syncStatus(): Promise<SyncStatusResult> {
+  return invoke<SyncStatusResult>("sync_status_cmd");
 }
 
 /** 编辑时：粘贴的答案代码/文本 → Markdown 答案（无状态，不读写题库） */

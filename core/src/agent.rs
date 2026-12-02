@@ -12,6 +12,7 @@
 use crate::chapters;
 use crate::db::IndexDb;
 use crate::frontmatter;
+#[cfg(not(target_os = "ios"))]
 use crate::git;
 use crate::llm::{LlmClient, Message};
 use crate::model::SearchFilter;
@@ -1400,6 +1401,8 @@ pub fn run_turn(
                 });
                 // 本轮有写操作 → 按设置自动/询问后 git 提交（Markdown 真相已落盘、索引已重建）
                 let mut git_short = None;
+                // iOS 不编译 git 模块（iPad 版 v1 无版本历史），写操作照常落盘，仅不自动提交
+                #[cfg(not(target_os = "ios"))]
                 if write_log.changed > 0 {
                     let summary = write_log.summary();
                     let do_commit = hooks.git_auto_commit

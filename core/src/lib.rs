@@ -15,6 +15,7 @@ pub mod db;
 pub mod embed;
 pub mod export;
 pub mod frontmatter;
+#[cfg(not(target_os = "ios"))]
 pub mod git;
 pub mod llm;
 pub mod model;
@@ -22,6 +23,7 @@ pub mod ocr;
 pub mod ocr_server;
 pub mod pipeline;
 pub mod similarity;
+pub mod sync;
 pub mod tikz;
 pub mod tokenize;
 pub mod vault;

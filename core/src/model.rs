@@ -248,6 +248,23 @@ impl Default for OcrConfig {
     }
 }
 
+/// v0.44.0 WebDAV 同步配置（两端内置同步引擎的服务器侧凭据）。
+/// 密码用服务商的「应用密码」（如坚果云：网页版 → 账号 → 安全选项 → 应用密码），
+/// 与 LLM API key 一样明文存于本机配置目录的 settings.json。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebDavConfig {
+    /// 服务器地址，如 https://dav.jianguoyun.com/dav
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+    /// 题库在服务器上的根目录（如 /QuestionVault），留空 = 服务器根目录
+    #[serde(default)]
+    pub remote_dir: String,
+    /// 是否同步 .git 目录（默认 false：git 历史体积大且 iPad 版无版本历史）
+    #[serde(default)]
+    pub sync_git_dir: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExamSpec {
     pub id: String,

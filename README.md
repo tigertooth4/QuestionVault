@@ -5,7 +5,58 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.42.8
+## 当前版本：v0.44.5
+
+### v0.44.5（2026-12-02）
+- **多题库分文件夹同步 + 顶栏同步按钮状态机**：
+  - **远端结构**：每个题库同步为「远程目录」下的同名子文件夹（vault 根目录文件夹名，如 `/QuestionVault/Test`）；`vault_remote_root` 统一计算（含 v0.44.4 的 /dav 剥重），manifest / 冲突副本 / 指纹全部按库隔离
+  - **同步状态检查**：新命令 `sync_status_cmd` → `sync::sync_status`（1 次 GET 清单 + 本地遍历 + build_plan 三方比对；清单缺失不做全量列举、按待同步处理）；打开题库、同步完成、设置对话框关闭时自动复检
+  - **顶栏按钮四态**：与远端一致 = 绿色 cloud-check；有差异待同步 = cloud-upload（Lucide 无 cloud-backup，用云+上箭头表示有待同步）；同步中 = refresh-cw 旋转（原有）；上次同步出错 = 红色 cloud-alert；未配置 WebDAV 仍为灰色 refresh-cw-off。悬停提示显示状态详情（待上传/下载数量、错误信息）；错误态点击可重试
+  - icons.tsx 新增 IconCloudCheck / IconCloudAlert（cloud-backup 在 lucide 中不存在，未采用）
+  - 验证：`cargo test` 146 通过（新增 vault_remote_root_uses_subfolder 单测）；`cargo check --workspace`、`tsc -b`、`vite build` 通过；mock 截图验证 synced（绿）/pending（灰云）/error（红云）/深色主题四态渲染
+
+### v0.44.4（2026-12-02）
+- **修复 409 AncestorsNotFound + 远程目录 /dav 重复前缀自动剥离**：错误信息显示用户把远程目录填成了 `/dav/QuestionVault`——实际请求打到 `…/dav/dav/QuestionVault`，坚果云对祖先缺失的路径返回 409 Conflict（AncestorsNotFound）而非 404。两层修复：
+  - `norm_remote_dir_for`：规范化远程目录时按段剥离与服务器地址路径尾部重复的前缀（server=…/dav 且 remote_dir=/dav/xxx → /xxx；整段匹配，/davison 不会被误剥；只剥与服务器地址重合的段，其它服务器不受影响）
+  - 409 一律视同「目录不存在」：list_dir 空返回（与 404/410 并列）、mkcol_all 容忍（与 405 并列）、测试连接的目录探测视为「将自动创建」；status_hint 加 409 中文提示（含「检查是否多填了 /dav」指引）
+  - 设置页同步提示补充：远程目录填网盘根下路径即可，不要包含地址里的 /dav
+- 验证：`cargo test` 145 通过（新增 norm_remote_dir_strips_duplicate_dav_prefix 6 断言单测）；`cargo check --workspace`、`tsc -b`、`vite build` 通过
+
+### v0.44.3（2026-12-02）
+- **顶栏右端新增同步按钮**（Lucide refresh-cw）：同步状态全局共享（新 `src/lib/syncJob.ts` store，事件只在 App 启动时注册一次），从顶栏或设置页启动效果一致——同步进行中按钮图标旋转，左侧紧邻显示进度条（done/total + 百分比）和停止按钮（Lucide square，点击即取消）；直接点顶栏按钮也可开始同步；未配置 WebDAV（服务器/用户名/应用密码任一为空）时显示 refresh-cw-off 灰色不可点击样式，悬停提示去设置。设置页同步区的运行/进度/结果展示改用同一 store（行为不变），设置对话框关闭后顶栏按钮可用状态自动刷新
+- 验证：`tsc -b`、`vite build` 通过；mock 截图验证浅色/深色两主题下运行态（进度条+停止+旋转图标）与空闲态渲染
+
+### v0.44.2（2026-12-02）
+- **修复 WebDAV 同步全部请求 410 Gone 的真正根因**：`encode_path` 丢失前导 `/`——`"/QuestionVault"` 被编码成 `"QuestionVault"`，与去掉结尾 `/` 的 base 拼成 `https://dav.jianguoyun.com/davQuestionVault`（路径并进主机名），坚果云网关对未知路径一律返回 410 Gone。表现为 v0.44.0 的「PROPFIND 410」和 v0.44.1 的「MKCOL 410」，一切非根路径请求全军覆没。修复后逐段编码保留 `/`（含开头），新增两个回归守卫单测：`encode_decode_path_roundtrip` 加前导斜杠断言、`url_composition_keeps_slashes` 验证 base+path 拼接
+- 验证：`cargo test` 144 通过；`cargo check --workspace`、`tsc -b`、`vite build` 通过
+
+### v0.44.1（2026-12-02）
+- **修复 WebDAV 同步 410 Gone 失败 + 新增测试连接按钮 + 远端清单快速同步**：
+  - **410 Gone 修复**：坚果云对不存在的目录 PROPFIND 返回 410（而非 404），旧版把 410 当致命错误直接失败。现在 410 与 404 同等视为「目录不存在」→ 自动 MKCOL 创建，首次同步不再报错
+  - **测试连接**：同步设置页新增「测试连接」按钮（`sync_test_cmd` → `sync::test_connection`），用表单当前值探测两步——先 PROPFIND 服务器地址本身（网络/认证/WebDAV 支持），再探测远程目录；返回中文诊断：401/403 → 应用密码不对（坚果云用第三方应用密码不是登录密码）、404/410 → 地址可能少了结尾的 `/dav`、目录不存在 → 将自动创建。不保存配置、不改远端数据
+  - **远端清单（manifest）快速同步**：每次同步后把远端文件现状（路径→mtime/size）回写到远端 `.qv-sync/manifest.json`；下次同步默认只读清单（1 次 GET）不再逐目录 PROPFIND 全量遍历——坚果云免费版限 600 次请求/30 分钟，2000 题的题库逐题列目录必超限。清单缺失/损坏自动退化为全量列举并回写新清单（自愈）；两端都用本引擎同步时清单即远端权威视图。设置页新增「同步前全量校验远端」复选框（按需，慢）。PROPFIND 返回 206（单页 750 条上限）时给出明确中文提示
+  - 同步结束后也不再全量重列远端：远端视图 = 旧清单视图 + 上传文件以本地元数据覆盖，回写清单并重建本地指纹
+  - 常见状态码统一带中文提示尾巴（`status_hint`：401/403 认证、404/410 地址、429 限流）
+  - 验证：`cargo test` 143 通过（新增 remote_manifest_json_roundtrip 单测）；`cargo check --workspace`、`tsc -b`、`vite build` 通过；mock 截图验证同步页浅色/深色渲染（测试连接按钮 + 全量校验复选框）
+
+### v0.44.0（2026-12-02）
+- **WebDAV 双向同步（桌面与 iPad 两端内置同一套同步引擎，iPad 版落地前先上桌面）**：
+  - 新增 `core/src/sync.rs`：阻塞式 WebDAV 客户端（PROPFIND Depth:1 逐目录遍历、先尝试 Depth: infinity 一次拿全；GET/PUT/MKCOL；Basic 认证），quick-xml 解析 multistatus、httpdate 解析 getlastmodified、filetime 回写下载文件的 mtime（防止回传震荡）
+  - 同步策略：手动点「立即同步」+ 按修改时间新者胜；**不传播删除**；上次同步后两端都改过的文件双份保留（本地副本在 `.qb/conflicts/<时间戳>/`，远端副本存为 `<路径>.qvconflict-<时间戳>`）；无同步记录的存量文件按 mtime 新者胜（首次同步不会被冲突复制淹没）；`.qb/`（索引+锁+同步状态）与 `.git/`（可选，默认关）不参与同步
+  - 同步状态（路径 → 双端 mtime/size 指纹）存 `.qb/sync_state.json`，每次同步成功结束后整体重建自愈；远端根目录不存在自动 MKCOL
+  - 后台线程执行（不占 vault 主锁），进度走 `sync-progress` 事件、结果走 `sync-done` 事件，支持中途取消（`sync_cancel_cmd`，文件粒度响应）
+  - 设置对话框新增「同步」标签页：服务器/用户名/应用密码/远程目录/是否同步 .git + 立即同步按钮 + 进度与结果展示；`AppSettings.webdav` 带 serde(default)，旧 settings.json 兼容
+  - 验证：`cargo test` 142 通过（新增 sync 模块 5 个单测：路径编解码、multistatus 解析、build_plan 各分支、本地遍历排除 .qb/.git、strip_root 变体）；`cargo check --workspace`、`tsc -b`、`vite build` 通过；mock 截图验证同步标签页浅色/深色两主题渲染正常
+
+### v0.43.0（2026-12-02）
+- **iPad 版移植 · 第 0 期：iOS 平台隔离改造**。目标是用 Tauri 2 官方 iOS 目标把应用带上 iPad（mini / Air / Pro 一套代码自适应），本期为纯编译层改造，桌面行为零变化：
+  - `git2`（libgit2 为 C 库 + OpenSSL 依赖，iOS 交叉编译代价高）移入 core 的非 iOS target 专属依赖；`git` 模块在非 iOS target 才编译
+  - iOS 上五个 git 命令（history/commit/reset/fork/merge）保留同名桩函数，调用返回「iPad 版暂不支持版本历史」友好错误；`ensure_repo` / `commit_vault_git` / 助手自动提交在 iOS 为空操作（写操作照常落盘，仅不提交）
+  - `bins::find_bin` 在 iOS 一律返回 None（iOS 禁止 fork/exec）：pdftoppm 拆页、tectonic 编译、dvisvgm 等调用点全部走既有的「外部工具不可用」优雅降级路径；PDF 拆页将由 PDFKit 插件承担（第 2 期）、tectonic 改静态库内置（第 3 期）
+  - macOS 菜单栏（.menu/.on_menu_event）仅编译进桌面 target
+  - `tauri.conf.json` 新增 `bundle.iOS.minimumSystemVersion = 15.0`
+- 验证：`cargo test`（core 137 通过）、`cargo check --workspace`、`tsc -b`、`vite build` 全部通过
+- iPad 版分期计划与已拍板决策见开发记录（tectonic 移植进 App、WebDAV 两端内置同步引擎、付费开发者账号分发、Lucide 图标、拍照导入）
 
 ### v0.42.8（2026-11-19）
 - **题库列表头部显示真实命中数**：原「500 题」是渲染上限（limit 500）不是真实数量；现在并行调用 v0.42.4 的 `search_questions_count`（与列表查询同一 WHERE，只取 COUNT 不受 LIMIT 影响），超出时显示「1350 题（显示前 500 道）」，未超出显示真实数字，与组卷候选池同一模式。目录树「全部 (N)」与各章计数经查证本来就是 `COUNT(*)` 真实值，无上限问题，未改动

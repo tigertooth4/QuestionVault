@@ -38,6 +38,9 @@ pub struct AppState {
     pub inbox_sim_running: Arc<AtomicBool>,
     /// 批量生成答案的运行标记：generate_answers_start_cmd 置位、后台线程结束时清除
     pub ans_running: Arc<AtomicBool>,
+    /// v0.44.0 WebDAV 同步的运行标记与取消信号（sync_start_cmd / sync_cancel_cmd）
+    pub sync_running: Arc<AtomicBool>,
+    pub sync_cancel: Arc<AtomicBool>,
     /// 智能助手会话（消息历史，含系统提示；assistant_clear_cmd 重置）。
     /// Arc 包装以便克隆进后台线程。
     pub assistant_session: Arc<Mutex<Vec<Message>>>,
@@ -62,6 +65,8 @@ impl AppState {
             embed_running: Arc::new(AtomicBool::new(false)),
             inbox_sim_running: Arc::new(AtomicBool::new(false)),
             ans_running: Arc::new(AtomicBool::new(false)),
+            sync_running: Arc::new(AtomicBool::new(false)),
+            sync_cancel: Arc::new(AtomicBool::new(false)),
             assistant_session: Arc::new(Mutex::new(vec![Message::text(
                 "system",
                 quizvault_core::agent::SYSTEM_PROMPT,

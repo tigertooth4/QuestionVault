@@ -7,9 +7,12 @@ mod state;
 use tauri::Manager;
 
 fn main() {
-    tauri::Builder::default()
-        // macOS 菜单栏：应用菜单（⌘Q 退出）/ 文件（⌘W 关闭窗口不退出）/ 编辑 / 帮助。
-        // 「编辑」菜单让 WKWebView 的 Cmd+C/V/X 与右键编辑动作走 first responder 才可靠。
+    // macOS 菜单栏：应用菜单（⌘Q 退出）/ 文件（⌘W 关闭窗口不退出）/ 编辑 / 帮助。
+    // 「编辑」菜单让 WKWebView 的 Cmd+C/V/X 与右键编辑动作走 first responder 才可靠。
+    // iOS 无菜单栏：.menu/.on_menu_event 仅编译进桌面 target。
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "ios"))]
+    let builder = builder
         .menu(|app| {
             use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, Submenu};
 
@@ -90,7 +93,8 @@ fn main() {
                 }
                 _ => {}
             }
-        })
+        });
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state::AppState::new())
@@ -154,6 +158,10 @@ fn main() {
             commands::embed_start_cmd,
             commands::embed_reset_cmd,
             commands::generate_answers_start_cmd,
+            commands::sync_start_cmd,
+            commands::sync_cancel_cmd,
+            commands::sync_test_cmd,
+            commands::sync_status_cmd,
             commands::transcribe_answer_text_cmd,
             commands::transcribe_answer_image_cmd,
             commands::assistant_send_cmd,

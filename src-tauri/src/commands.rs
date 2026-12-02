@@ -7,7 +7,9 @@ use quizvault_core::model::*;
 use quizvault_core::ocr::PageTranscriber;
 use quizvault_core::pipeline::{self, ImportInput, ImportProgress};
 use quizvault_core::vault::{self, AppSettings, RegisteredVault, Vault, VaultLock};
-use quizvault_core::{answers as qanswers, compose, db::IndexDb, embed as qembed, frontmatter, git as vgit, tikz};
+use quizvault_core::{answers as qanswers, compose, db::IndexDb, embed as qembed, frontmatter, sync as qsync, tikz};
+#[cfg(not(target_os = "ios"))]
+use quizvault_core::git as vgit;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -63,7 +65,8 @@ fn open_vault_inner(state: &State<AppState>, v: &Vault, path: &str) -> Result<Op
     let lock = VaultLock::acquire(v).map_err(|e| format!("{e:#}"))?;
     let stats = v.scan().map_err(|e| format!("{e:#}"))?;
     let db = v.open_index().map_err(|e| format!("{e:#}"))?;
-    // 本地 git 版本记录：打开即确保仓库存在（失败不阻塞打开）
+    // 本地 git 版本记录：打开即确保仓库存在（失败不阻塞打开）。iOS 不编译 git 模块。
+    #[cfg(not(target_os = "ios"))]
     let _ = vgit::ensure_repo(&v.root);
     let mut guard = state.current.lock().map_err(|e| e.to_string())?;
     *guard = Some(OpenVault { vault: v.clone(), _lock: lock, db });
@@ -848,6 +851,8 @@ pub fn accept_inbox(
 }
 
 /// 入库后的统一 git 提交：有改动才提交，并广播 git-commit 事件刷新版本历史界面。
+/// iOS 为空实现（iPad 版 v1 无版本历史；写操作照常落盘，仅不自动提交）。
+#[cfg(not(target_os = "ios"))]
 fn commit_vault_git(state: &State<AppState>, app: &tauri::AppHandle, message: String) {
     let root = state.with_vault(|v, _| Ok(v.root.clone()));
     if let Ok(root) = root {
@@ -856,6 +861,9 @@ fn commit_vault_git(state: &State<AppState>, app: &tauri::AppHandle, message: St
         }
     }
 }
+
+#[cfg(target_os = "ios")]
+fn commit_vault_git(_state: &State<AppState>, _app: &tauri::AppHandle, _message: String) {}
 
 #[tauri::command]
 pub fn discard_inbox(state: State<AppState>, batch: String, question_id: String) -> Result<(), String> {
@@ -1533,6 +1541,104 @@ pub fn generate_answers_start_cmd(app: AppHandle, state: State<'_, AppState>, id
     Ok(())
 }
 
+// ---------- WebDAV 同步（v0.44.0，桌面与 iPad 共用同一引擎） ----------
+
+/// 立即同步：后台线程跑 core::sync::run_sync，进度走 sync-progress 事件，
+/// 结果走 sync-done 事件。不占用 vault 主锁（同步直接读写 vault 文件夹，
+/// 运行期间请避免同时编辑题目）。
+#[tauri::command]
+pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Option<bool>) -> Result<(), String> {
+    if state.sync_running.swap(true, Ordering::SeqCst) {
+        return Ok(()); // 已在同步中，忽略重复点击
+    }
+    let full_check = full_check.unwrap_or(false);
+    let prepare = (|| -> Result<(PathBuf, WebDavConfig), String> {
+        let webdav = {
+            state
+                .settings
+                .lock()
+                .map_err(|e| e.to_string())?
+                .webdav
+                .clone()
+                .filter(|w| !w.server_url.trim().is_empty())
+                .ok_or("请先在设置的「同步」标签页填写 WebDAV 服务器")?
+        };
+        if webdav.username.trim().is_empty() || webdav.password.trim().is_empty() {
+            return Err("请填写 WebDAV 用户名和密码（应用密码）".into());
+        }
+        let guard = state.current.lock().map_err(|e| e.to_string())?;
+        let open = guard.as_ref().ok_or("尚未打开题库")?;
+        Ok((open.vault.root.clone(), webdav))
+    })();
+    let (root, cfg) = match prepare {
+        Ok(v) => v,
+        Err(e) => {
+            state.sync_running.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+    let running = state.sync_running.clone();
+    let cancel = state.sync_cancel.clone();
+    cancel.store(false, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let mut cb = |phase: &str, done: usize, total: usize, path: &str| {
+            let _ = app.emit(
+                "sync-progress",
+                json!({ "phase": phase, "done": done, "total": total, "path": path }),
+            );
+        };
+        let outcome = qsync::run_sync(&root, &cfg, full_check, &cancel, &mut cb).map_err(|e| format!("{e:#}"));
+        match outcome {
+            Ok(r) => {
+                let _ = app.emit("sync-done", json!({
+                    "ok": true,
+                    "uploaded": r.uploaded,
+                    "downloaded": r.downloaded,
+                    "unchanged": r.unchanged,
+                    "conflicts": r.conflicts,
+                    "errors": r.errors,
+                }));
+            }
+            Err(e) => {
+                let cancelled = e.contains("已取消");
+                let _ = app.emit("sync-done", json!({ "ok": false, "cancelled": cancelled, "error": e }));
+            }
+        }
+        running.store(false, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn sync_cancel_cmd(state: State<'_, AppState>) {
+    state.sync_cancel.store(true, Ordering::SeqCst);
+}
+
+/// 测试 WebDAV 连接（不保存配置、不改远端数据），返回 ok + 中文诊断信息。
+#[tauri::command]
+pub fn sync_test_cmd(cfg: WebDavConfig) -> Result<qsync::DavTestResult, String> {
+    Ok(qsync::test_connection(&cfg))
+}
+
+/// 轻量检查当前题库与远端的同步状态（打开题库时调用；1 次 GET 清单 + 本地遍历）。
+#[tauri::command]
+pub fn sync_status_cmd(state: State<'_, AppState>) -> Result<qsync::SyncStatusResult, String> {
+    let (root, cfg) = {
+        let settings = state.settings.lock().map_err(|e| e.to_string())?;
+        let cfg = settings.webdav.clone().unwrap_or(WebDavConfig {
+            server_url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            remote_dir: String::new(),
+            sync_git_dir: None,
+        });
+        let guard = state.current.lock().map_err(|e| e.to_string())?;
+        let open = guard.as_ref().ok_or("尚未打开题库")?;
+        (open.vault.root.clone(), cfg)
+    };
+    Ok(qsync::sync_status(&root, &cfg))
+}
+
 // ---------- 智能助手（v0.32.0 一期：只读 agent 循环） ----------
 
 /// 发送一条用户消息：后台线程跑 agent 循环（流式 LLM + 只读工具），
@@ -1985,11 +2091,13 @@ pub fn inbox_similar_list_cmd(
 
 // ---------- 本地 git 版本记录 ----------
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn git_history_cmd(state: State<AppState>, limit: Option<u32>) -> Result<Vec<CommitInfo>, String> {
     state.with_vault(|v, _| vgit::history(&v.root, limit.unwrap_or(200) as usize))
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn git_commit_cmd(state: State<AppState>, message: String) -> Result<Option<String>, String> {
     let msg = if message.trim().is_empty() {
@@ -2001,6 +2109,7 @@ pub fn git_commit_cmd(state: State<AppState>, message: String) -> Result<Option<
 }
 
 /// 硬恢复到指定提交：文件回到该版本，之后的提交仍在历史里可再恢复。
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn git_reset_cmd(state: State<AppState>, oid: String) -> Result<(), String> {
     state.with_vault(|v, _| {
@@ -2012,6 +2121,7 @@ pub fn git_reset_cmd(state: State<AppState>, oid: String) -> Result<(), String> 
 }
 
 /// fork：本地克隆当前题库到新目录，并注册进 vault 切换列表。
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn git_fork_cmd(state: State<AppState>, dest: String, name: String) -> Result<(), String> {
     let dest = PathBuf::from(&dest);
@@ -2020,6 +2130,7 @@ pub fn git_fork_cmd(state: State<AppState>, dest: String, name: String) -> Resul
 }
 
 /// 合并另一个已注册的题库仓库（通常是本仓库的 fork）。
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn git_merge_cmd(
     state: State<AppState>,
@@ -2039,6 +2150,44 @@ pub fn git_merge_cmd(
         }
         Ok(outcome)
     })
+}
+
+// ---------- iOS 桩：git 命令注册表与桌面一致，调用时返回友好错误 ----------
+// iPad 版 v1 不做版本历史（见 core/Cargo.toml 的 git2 target 隔离）；
+// 前端在第 1 期会按平台隐藏版本历史入口，桩函数只是双保险。
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn git_history_cmd(_state: State<AppState>, _limit: Option<u32>) -> Result<Vec<CommitInfo>, String> {
+    Err("iPad 版暂不支持版本历史，请在 Mac 上查看".into())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn git_commit_cmd(_state: State<AppState>, _message: String) -> Result<Option<String>, String> {
+    Err("iPad 版暂不支持版本历史，请在 Mac 上操作".into())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn git_reset_cmd(_state: State<AppState>, _oid: String) -> Result<(), String> {
+    Err("iPad 版暂不支持版本历史，请在 Mac 上操作".into())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn git_fork_cmd(_state: State<AppState>, _dest: String, _name: String) -> Result<(), String> {
+    Err("iPad 版暂不支持版本历史，请在 Mac 上操作".into())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn git_merge_cmd(
+    _state: State<AppState>,
+    _other_path: String,
+    _favor: Option<String>,
+) -> Result<MergeOutcome, String> {
+    Err("iPad 版暂不支持版本历史，请在 Mac 上操作".into())
 }
 
 #[tauri::command]

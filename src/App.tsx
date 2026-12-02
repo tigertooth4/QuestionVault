@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, onAnswerDone, onAnswerProgress, onAssistantVaultChanged, onEmbedDone, onEmbedProgress, type ExamSpec, type ImageUpload, type OpenResult, type QuestionDoc, type QuestionSummary, type VaultStats } from "./lib/api";
+import { api, onAnswerDone, onAnswerProgress, onAssistantVaultChanged, onEmbedDone, onEmbedProgress, type ExamSpec, type ImageUpload, type OpenResult, type QuestionDoc, type QuestionSummary, type SyncStatusResult, type VaultStats } from "./lib/api";
 import { ensureImportJobListener, getImportJob, subscribeImportJob, estimateImport, formatDuration, type ImportJob } from "./lib/importJob";
 import { getCompactNav, initTheme } from "./lib/theme";
 import VaultPicker from "./components/VaultPicker";
@@ -7,7 +7,8 @@ import Sidebar, { defaultFilter, type FilterState } from "./components/Sidebar";
 import QuestionList from "./components/QuestionList";
 import QuestionView from "./components/QuestionView";
 import QuestionEditor from "./components/QuestionEditor";
-import { IconEdit, IconGitBranch, IconPause, IconRefresh, IconSparkles } from "./components/icons";
+import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop } from "./components/icons";
+import { cancelSync, getSyncState, initSyncJob, startSync, subscribeSync, type SyncJobState } from "./lib/syncJob";
 import ImportView from "./components/ImportView";
 import InboxView from "./components/InboxView";
 import NavRail, { type ModuleId } from "./components/NavRail";
@@ -116,6 +117,43 @@ export default function App() {
     window.addEventListener("qv-appearance", onAppearance);
     return () => window.removeEventListener("qv-appearance", onAppearance);
   }, []);
+
+  // v0.44.3 WebDAV 同步：全局 store（事件只注册一次）+ 顶栏同步按钮状态
+  const [sync, setSync] = useState<SyncJobState>(getSyncState);
+  /** 同步按钮可用性：服务器/用户名/应用密码都填了才算配置好 */
+  const [davReady, setDavReady] = useState(false);
+  /** v0.44.5 当前题库与远端的同步状态（打开题库时检查；同步完成后复检） */
+  const [syncSt, setSyncSt] = useState<SyncStatusResult | null>(null);
+  const refreshDavReady = useCallback(() => {
+    api.getSettings()
+      .then((s) => setDavReady(!!(s.webdav && s.webdav.server_url.trim() && s.webdav.username.trim() && s.webdav.password.trim())))
+      .catch(() => setDavReady(false));
+  }, []);
+  const refreshSyncStatus = useCallback(() => {
+    api.syncStatus().then(setSyncSt).catch((e) => setSyncSt({ state: "error", uploads: 0, downloads: 0, message: `状态检查失败：${e}` }));
+  }, []);
+  useEffect(() => {
+    initSyncJob();
+    const unsub = subscribeSync(setSync);
+    refreshDavReady();
+    return () => { unsub(); };
+  }, [refreshDavReady]);
+
+  // 同步结束后复检状态：成功 → 重新比对（应变为一致）；失败 → 云叹号红色态
+  useEffect(() => {
+    if (!sync.last) return;
+    if (sync.last.ok) refreshSyncStatus();
+    else setSyncSt({ state: "error", uploads: 0, downloads: 0, message: sync.last.cancelled ? "上次同步已取消" : `上次同步失败：${sync.last.error ?? ""}` });
+  }, [sync.last, refreshSyncStatus]);
+
+  /** 顶栏同步按钮：直接点开始同步（未配置时按钮呈不可用样式） */
+  const headerSyncStart = () => {
+    if (!davReady || sync.running) return;
+    startSync().catch((e) => {
+      setNotice(`同步启动失败：${e}`);
+      setTimeout(() => setNotice(null), 6000);
+    });
+  };
 
   const selectModule = (m: ModuleId) => {
     setModule(m);
@@ -376,7 +414,9 @@ export default function App() {
     setFilter(defaultFilter);
     setSelectedId(null);
     setChecked(new Set());
+    setSyncSt(null); // v0.44.5 打开题库 → 重新检查与远端的同步状态
     doSearch(defaultFilter);
+    refreshSyncStatus();
   };
 
   const rescan = async () => {
@@ -557,6 +597,80 @@ export default function App() {
             )}
           </span>
         )}
+        {/* v0.44.3 顶栏右端：同步进度条 + 停止 + 同步按钮（与设置页共用 syncJob store；
+            未配置 WebDAV 时显示 refresh-cw-off 且不可点击） */}
+        <span className="ml-auto flex items-center gap-2 shrink-0 pl-3">
+          {sync.running && (
+            <>
+              <span
+                className="flex items-center gap-1.5"
+                title={sync.progress ? `${sync.progress.phase} ${sync.progress.done}/${sync.progress.total}` : "正在同步"}
+              >
+                <span className="w-24 h-1.5 rounded bg-stone-200 overflow-hidden inline-block">
+                  <span
+                    className="block h-1.5 bg-blue-500 transition-all duration-300"
+                    style={{
+                      width:
+                        sync.progress && sync.progress.total > 0
+                          ? `${Math.min(100, Math.round((sync.progress.done / sync.progress.total) * 100))}%`
+                          : "40%",
+                    }}
+                  />
+                </span>
+                {sync.progress && sync.progress.total > 0 && (
+                  <span className="text-[11px] text-stone-400 tabular-nums">
+                    {sync.progress.done}/{sync.progress.total}
+                  </span>
+                )}
+              </span>
+              <button
+                onClick={() => cancelSync()}
+                title="停止同步"
+                className="w-6 h-6 rounded-md flex items-center justify-center text-stone-400 border border-stone-200/80 hover:text-red-500 hover:border-red-300"
+              >
+                <IconStop className="w-3 h-3" />
+              </button>
+            </>
+          )}
+          <button
+            onClick={headerSyncStart}
+            title={
+              !davReady
+                ? "尚未配置 WebDAV（设置 → 同步）"
+                : sync.running
+                  ? "同步中…"
+                  : syncSt?.state === "error"
+                    ? syncSt.message
+                    : syncSt?.state === "synced"
+                      ? `与远端一致（${syncSt.message}）`
+                      : syncSt?.state === "pending"
+                        ? `${syncSt.message}，点击开始同步`
+                        : "立即同步（WebDAV）"
+            }
+            className={`w-7 h-7 rounded-lg flex items-center justify-center border transition-colors ${
+              !davReady
+                ? "text-stone-300 border-stone-200/60 cursor-not-allowed"
+                : syncSt?.state === "error"
+                  ? "text-red-500 border-red-200 bg-white shadow-sm hover:text-red-600 hover:border-red-300"
+                  : syncSt?.state === "synced" && !sync.running
+                    ? "text-emerald-500 border-stone-200/80 bg-white shadow-sm hover:text-emerald-600 hover:border-emerald-300"
+                    : "text-stone-500 border-stone-200/80 bg-white shadow-sm hover:text-blue-600 hover:border-blue-300"
+            }`}
+          >
+            {!davReady ? (
+              <IconRefreshCwOff className="w-4 h-4" />
+            ) : sync.running ? (
+              <IconRefreshCw className="w-4 h-4 animate-spin" />
+            ) : syncSt?.state === "error" ? (
+              <IconCloudAlert className="w-4 h-4" />
+            ) : syncSt?.state === "synced" ? (
+              <IconCloudCheck className="w-4 h-4" />
+            ) : (
+              /* pending 或尚未检查完：云上传（Lucide 无 cloud-backup，用 cloud-upload 表示有待同步） */
+              <IconCloud className="w-4 h-4" />
+            )}
+          </button>
+        </span>
         {/* v0.38.4：设置 / 切换题库 移入左侧导航栏底部（NavRail），顶栏只留名称与路径 */}
       </header>
 
@@ -822,7 +936,11 @@ export default function App() {
 
       {dialog === "settings" && (
         <SettingsModal
-          onClose={() => setDialog(null)}
+          onClose={() => {
+            setDialog(null);
+            refreshDavReady(); // v0.44.3 用户可能刚配置/改动了 WebDAV
+            refreshSyncStatus(); // v0.44.5 远程目录/凭据变化 → 重新检查同步状态
+          }}
           onSaved={(embReset) => {
             // v0.41.0：embedding 配置变化 → 旧向量已被后端清空，提示重算相似索引
             if (embReset) {

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, type AssistantConfig, type LlmConfig, type OcrConfig, type OcrStatus } from "../lib/api";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { api, type AssistantConfig, type DavTestResult, type LlmConfig, type OcrConfig, type OcrStatus, type WebDavConfig } from "../lib/api";
+import { cancelSync, getSyncState, startSync, subscribeSync, type SyncJobState } from "../lib/syncJob";
 import { APP_VERSION } from "../lib/version";
 import {
   getCompactNav,
@@ -14,7 +16,7 @@ import {
 } from "../lib/theme";
 import DraggableModal from "./DraggableModal";
 import TemplateManagerTab from "./TemplateManagerTab";
-import { IconBackground, IconFolder, IconSearch, IconSend, IconSparkles } from "./icons";
+import { IconBackground, IconCloud, IconFolder, IconSearch, IconSend, IconSparkles } from "./icons";
 
 const emptyLlm: LlmConfig = {
   base_url: "https://api.openai.com/v1",
@@ -30,6 +32,14 @@ const emptyLlm: LlmConfig = {
 
 /** v0.32.0 智能助手：全部留空 = 沿用「大模型」标签页的配置 */
 const emptyAssistant: AssistantConfig = { base_url: "", api_key: "", model: "" };
+
+const emptyWebdav: WebDavConfig = {
+  server_url: "https://dav.jianguoyun.com/dav",
+  username: "",
+  password: "",
+  remote_dir: "/QuestionVault",
+  sync_git_dir: false,
+};
 
 const emptyOcr: OcrConfig = {
   mode: "paddle_cloud",
@@ -47,7 +57,7 @@ const OCR_MODES = [
   { value: "vision_llm", label: "视觉大模型" },
 ];
 
-type TabId = "appearance" | "llm" | "assistant" | "ocr" | "templates";
+type TabId = "appearance" | "llm" | "assistant" | "ocr" | "sync" | "templates";
 
 /** v0.40.10 改为 macOS 系统设置式竖排侧栏（图标 + 标签，选中高亮） */
 const TABS: { id: TabId; label: string; icon: typeof IconBackground }[] = [
@@ -55,6 +65,7 @@ const TABS: { id: TabId; label: string; icon: typeof IconBackground }[] = [
   { id: "llm", label: "大模型", icon: IconSparkles },
   { id: "assistant", label: "助手", icon: IconSend },
   { id: "ocr", label: "OCR", icon: IconSearch },
+  { id: "sync", label: "同步", icon: IconCloud },
   { id: "templates", label: "模版", icon: IconFolder },
 ];
 
@@ -70,6 +81,15 @@ export default function SettingsModal({
   const [llm, setLlm] = useState<LlmConfig>(emptyLlm);
   const [assistant, setAssistant] = useState<AssistantConfig>(emptyAssistant);
   const [ocr, setOcr] = useState<OcrConfig>(emptyOcr);
+  /** v0.44.0 WebDAV 同步配置 */
+  const [webdav, setWebdav] = useState<WebDavConfig>(emptyWebdav);
+  /** v0.44.3 运行状态/进度/结果改由全局 syncJob store 共享（顶栏同步按钮同源） */
+  const [sync, setSync] = useState<SyncJobState>(getSyncState);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  /** v0.44.1 测试连接 + 全量校验 */
+  const [testBusy, setTestBusy] = useState(false);
+  const [testRes, setTestRes] = useState<DavTestResult | null>(null);
+  const [fullCheck, setFullCheck] = useState(false);
   /** v0.35.1 保存时必须带回，否则会被清空（serde default [] 覆盖） */
   const [customSources, setCustomSources] = useState<string[]>([]);
   /** Python 开关即时保存的反馈提示 */
@@ -92,15 +112,43 @@ export default function SettingsModal({
       if (s.llm) setLlm({ ...emptyLlm, ...s.llm });
       if (s.assistant) setAssistant({ ...emptyAssistant, ...s.assistant });
       if (s.ocr) setOcr({ ...emptyOcr, ...s.ocr });
+      if (s.webdav) setWebdav({ ...emptyWebdav, ...s.webdav });
       if (s.custom_sources) setCustomSources(s.custom_sources);
     }).catch(() => {});
     api.ocrStatus().then(setOcrStatus).catch(() => {});
+    // v0.44.3 订阅全局同步状态（事件注册在 App 启动时统一做）
+    const unsub = subscribeSync(setSync);
+    return () => { unsub(); };
   }, []);
 
   const save = async () => {
-    const embReset = await api.saveSettings({ llm, assistant, ocr, custom_sources: customSources });
+    const embReset = await api.saveSettings({ llm, assistant, ocr, custom_sources: customSources, webdav });
     onSaved(embReset);
     onClose();
+  };
+
+  /** 立即同步：先把当前表单里的同步配置落盘，再启动后台同步 */
+  const doSync = async () => {
+    setSyncMsg(null);
+    try {
+      await api.saveSettings({ llm, assistant, ocr, custom_sources: customSources, webdav });
+      await startSync(fullCheck);
+    } catch (e) {
+      setSyncMsg(`同步启动失败：${e}`);
+    }
+  };
+
+  /** v0.44.1 用当前表单里的同步配置测试连接（不保存、不改远端） */
+  const doTest = async () => {
+    setTestRes(null);
+    setTestBusy(true);
+    try {
+      setTestRes(await api.syncTest(webdav));
+    } catch (e) {
+      setTestRes({ ok: false, message: `测试出错：${e}` });
+    } finally {
+      setTestBusy(false);
+    }
   };
 
   const test = async () => {
@@ -597,6 +645,99 @@ export default function SettingsModal({
                 使用「大模型」标签页配置的视觉大模型逐页转写。简单但按图片计费，大批量导入建议用 PaddleOCR。
               </p>
             )}
+          </div>
+        )}
+
+        {/* ================= 同步（v0.44.0 WebDAV，桌面与 iPad 共用引擎） ================= */}
+        {tab === "sync" && (
+          <div className="space-y-2">
+            <h3 className="text-sm text-stone-600 font-medium">WebDAV 同步（坚果云等）</h3>
+            {input("服务器地址", webdav.server_url, (v) => setWebdav({ ...webdav, server_url: v }), "https://dav.jianguoyun.com/dav")}
+            {input("用户名", webdav.username, (v) => setWebdav({ ...webdav, username: v }), "坚果云账号邮箱")}
+            {input("密码（应用密码）", webdav.password, (v) => setWebdav({ ...webdav, password: v }), "网页版 → 账号 → 安全选项 → 应用密码", true)}
+            {input("远程目录", webdav.remote_dir, (v) => setWebdav({ ...webdav, remote_dir: v }), "/QuestionVault")}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={doTest}
+                disabled={testBusy || sync.running || !webdav.server_url.trim()}
+                className="px-3 py-1.5 rounded border border-stone-300 text-xs hover:bg-stone-50 disabled:opacity-50"
+              >
+                {testBusy ? "测试中…" : "测试连接"}
+              </button>
+              {testRes && (
+                <span className={`text-xs ${testRes.ok ? "text-emerald-600" : "text-red-500"}`}>
+                  {testRes.message}
+                </span>
+              )}
+            </div>
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fullCheck}
+                onChange={(e) => setFullCheck(e.target.checked)}
+              />
+              同步前全量校验远端（慢、请求量大；平时用远端清单快速同步即可）
+            </label>
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!!webdav.sync_git_dir}
+                onChange={(e) => setWebdav({ ...webdav, sync_git_dir: e.target.checked })}
+              />
+              同步 .git 目录（默认关闭：git 历史体积大，iPad 版无版本历史）
+            </label>
+            <p className="text-xs text-stone-400">
+              首次全量上传可能较大（题库含图片时几百 MB，注意服务商流量限制）。同步期间请勿同时编辑题目。
+              策略：按修改时间新者胜；两端都改过的文件双份保留（远端副本存为 *.qvconflict-时间戳，本地副本在 .qb/conflicts/ 下）；
+              删除不传播。`.qb/` 索引与锁文件不参与同步。每个题库同步为「远程目录」下的同名子文件夹（如 /QuestionVault/Test）；远程目录不要包含地址里的 /dav。
+            </p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                onClick={doSync}
+                disabled={sync.running}
+                className="px-3 py-1.5 rounded bg-blue-600 text-white text-xs hover:bg-blue-500 disabled:opacity-50"
+              >
+                {sync.running ? "同步中…" : "立即同步"}
+              </button>
+              {sync.running && (
+                <button
+                  onClick={() => cancelSync()}
+                  className="px-3 py-1.5 rounded border border-stone-300 text-xs hover:bg-stone-50"
+                >
+                  取消
+                </button>
+              )}
+            </div>
+            {sync.progress && (
+              <p className="text-xs text-stone-500 bg-stone-50 rounded p-2">
+                {sync.progress.phase} {sync.progress.done}/{sync.progress.total}
+                {sync.progress.path && <>　{sync.progress.path}</>}
+              </p>
+            )}
+            {sync.last && (
+              <div className="text-xs bg-stone-50 rounded p-2 space-y-1">
+                {sync.last.ok ? (
+                  <p className="text-emerald-600">
+                    同步完成：上传 {sync.last.uploaded ?? 0} · 下载 {sync.last.downloaded ?? 0} · 无变化 {sync.last.unchanged ?? 0}
+                  </p>
+                ) : (
+                  <p className="text-red-600">{sync.last.cancelled ? "已取消" : `同步失败：${sync.last.error}`}</p>
+                )}
+                {!!sync.last.conflicts?.length && (
+                  <p className="text-amber-600">
+                    {sync.last.conflicts.length} 个冲突已双份保留：{sync.last.conflicts.slice(0, 5).join("、")}
+                    {sync.last.conflicts.length > 5 && " …"}
+                  </p>
+                )}
+                {!!sync.last.errors?.length && (
+                  <p className="text-red-500">
+                    {sync.last.errors.length} 个文件失败：{sync.last.errors.slice(0, 3).join("；")}
+                    {sync.last.errors.length > 3 && " …"}
+                  </p>
+                )}
+              </div>
+            )}
+            {syncMsg && <p className="text-xs text-red-500">{syncMsg}</p>}
           </div>
         )}
 

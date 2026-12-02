@@ -307,6 +307,63 @@ export function IconGitBranch({ className }: IconProps) {
   );
 }
 
+/** lucide: cloud-upload（WebDAV 同步） */
+export function IconCloud({ className }: IconProps) {
+  return (
+    <svg className={className} aria-hidden {...SVG_PROPS}>
+      <path d="M12 13v8" />
+      <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242" />
+      <path d="m8 17 4-4 4 4" />
+    </svg>
+  );
+}
+
+/** lucide: cloud-check（顶栏同步按钮：与远端一致状态） */
+export function IconCloudCheck({ className }: IconProps) {
+  return (
+    <svg className={className} aria-hidden {...SVG_PROPS}>
+      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+      <path d="m9 14 2 2 4-4" />
+    </svg>
+  );
+}
+
+/** lucide 风格: cloud-alert（顶栏同步按钮：上次同步出错状态，红色显示） */
+export function IconCloudAlert({ className }: IconProps) {
+  return (
+    <svg className={className} aria-hidden {...SVG_PROPS}>
+      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+      <path d="M12 8v4" />
+      <path d="M12 15.5h.01" />
+    </svg>
+  );
+}
+
+/** lucide: refresh-cw（顶栏同步按钮；旋转动画用 Tailwind animate-spin） */
+export function IconRefreshCw({ className }: IconProps) {
+  return (
+    <svg className={className} aria-hidden {...SVG_PROPS}>
+      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+      <path d="M16 16h5v5" />
+    </svg>
+  );
+}
+
+/** lucide: refresh-cw-off（未配置 WebDAV 时的同步按钮：refresh-cw + 斜杠） */
+export function IconRefreshCwOff({ className }: IconProps) {
+  return (
+    <svg className={className} aria-hidden {...SVG_PROPS}>
+      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+      <path d="M16 16h5v5" />
+      <path d="m2 2 20 20" />
+    </svg>
+  );
+}
+
 /** lucide: chevrons-down-up */
 export function IconExpandAll({ className }: IconProps) {
   return (
