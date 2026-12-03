@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type OpenResult, type RegisteredVault } from "../lib/api";
+import { isIOS } from "../lib/platform";
 
 export default function VaultPicker({ onOpen }: { onOpen: (r: OpenResult) => void }) {
+  const ios = isIOS();
   const [vaults, setVaults] = useState<RegisteredVault[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -57,38 +59,67 @@ export default function VaultPicker({ onOpen }: { onOpen: (r: OpenResult) => voi
           本地优先的课程题库 · 每门课一个题库（vault），随时切换
         </p>
 
-        <div className="flex gap-2 mb-4">
-          <button
-            onClick={pickAndOpen}
-            disabled={busy}
-            className="px-3 py-2 rounded-lg bg-blue-500 text-white text-sm font-medium hover:bg-blue-600 disabled:opacity-50 shadow-sm"
-          >
-            打开已有题库…
-          </button>
-          <button
-            onClick={() => setCreating(!creating)}
-            className="px-3 py-2 rounded border border-stone-300 text-sm hover:bg-stone-50"
-          >
-            {creating ? "收起" : "新建题库…"}
-          </button>
-        </div>
-
-        {creating && (
-          <div className="flex gap-2 mb-4">
-            <input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="题库名（如：高等数学-2026）"
-              className="flex-1 px-3 py-2 border border-stone-300 rounded text-sm"
-            />
+        {ios ? (
+          // v0.45.6 iPad 版：iOS 没有目录浏览 UI，「选择位置并创建」无意义——
+          // 一键打开应用容器默认题库（Documents/QuestionVault，已存在则直接打开）。
+          <div className="mb-4">
             <button
-              onClick={createVault}
-              disabled={busy || !newName.trim()}
-              className="px-3 py-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500 disabled:opacity-50"
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  onOpen(await api.openDefaultVault());
+                } catch (e) {
+                  setError(String(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              disabled={busy}
+              className="px-4 py-2.5 rounded-lg bg-blue-600 text-white text-base font-medium hover:bg-blue-500 disabled:opacity-50 shadow-sm"
             >
-              选择位置并创建
+              {busy ? "正在打开…" : "创建题库"}
             </button>
+            <p className="text-xs text-stone-400 mt-2">
+              题库将建在应用文档目录（「文件」App → QuestionVault 中可见）
+            </p>
           </div>
+        ) : (
+          <>
+            <div className="flex gap-2 mb-4">
+              <button
+                onClick={pickAndOpen}
+                disabled={busy}
+                className="px-3 py-2 rounded-lg bg-blue-500 text-white text-sm font-medium hover:bg-blue-600 disabled:opacity-50 shadow-sm"
+              >
+                打开已有题库…
+              </button>
+              <button
+                onClick={() => setCreating(!creating)}
+                className="px-3 py-2 rounded border border-stone-300 text-sm hover:bg-stone-50"
+              >
+                {creating ? "收起" : "新建题库…"}
+              </button>
+            </div>
+
+            {creating && (
+              <div className="flex gap-2 mb-4">
+                <input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="题库名（如：高等数学-2026）"
+                  className="flex-1 px-3 py-2 border border-stone-300 rounded text-sm"
+                />
+                <button
+                  onClick={createVault}
+                  disabled={busy || !newName.trim()}
+                  className="px-3 py-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500 disabled:opacity-50"
+                >
+                  选择位置并创建
+                </button>
+              </div>
+            )}
+          </>
         )}
 
         {error && <div className="text-sm text-red-600 bg-red-50 rounded p-3 mb-4">{error}</div>}

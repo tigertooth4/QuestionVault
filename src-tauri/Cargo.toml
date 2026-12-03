@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 description = "QuestionVault 集题 — Tauri shell"
 
+# v0.45.0 拆出 lib.rs 后遗漏：iOS 链接需要 staticlib 产物
+# （libquestionvault.a），桌面 main.rs 需要 rlib。缺此段 iOS 编译成功但
+# 链接阶段报 "Library not found at .../libquestionvault.a"（2026-12-03 实锤）。
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

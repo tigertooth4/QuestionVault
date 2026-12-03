@@ -5,7 +5,16 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.45.4
+## 当前版本：v0.45.6
+
+### v0.45.6（2026-12-03）iPad 版：VaultPicker 一键创建
+- **iPad 专属欢迎页**：iOS 没有目录浏览 UI，「选择位置并创建」无意义——VaultPicker 在 iPad 上只显示一个「创建题库」按钮，一键打开应用容器默认题库（`Documents/QuestionVault`，已存在则直接打开），并注明「文件」App 中可见；桌面端按钮布局不变
+- `isIOS()` 判定从 App.tsx 提取为共享模块 `src/lib/platform.ts`
+- 验证：`tsc -b`、`vite build` 通过；mock 截图双 UA 验证（iPad UA 单按钮 / 桌面 UA 原布局）
+
+### v0.45.5（2026-12-03）iOS 链接修复：补 [lib] 声明
+- **修复 iOS build 最后一步失败**：v0.45.0 拆出 lib.rs 时遗漏 `src-tauri/Cargo.toml` 的 `[lib]` 段——Rust 交叉编译全部成功（含 objc2/ring/sqlite 等 C 依赖），但产物里没有 `libquestionvault.a` 静态库，链接阶段报 `Library not found`。补上 `crate-type = ["staticlib", "cdylib", "rlib"]`（staticlib 给 iOS 链接、rlib 给桌面 main.rs，桌面行为不变）
+- 验证：`cargo check --workspace` 通过；iPad 模拟器（iPadOS 27.0）`tauri ios dev` 首次完整跑通（此前被 Homebrew 旧 Rust 遮挡的问题需先 `brew uninstall rust`，详见下条排查记录）
 
 ### v0.45.4（2026-12-03）同步：列举为空根因实锤修复
 - **diag 定位双重根因**（v0.45.2 矛盾守卫按设计触发，sync.log 第 8 行）：PROPFIND 返回 `status 207、raw 16`，样例 href 全部带 `/dav` 前缀，而 remote_root 是 `/QuestionVault/MA`——

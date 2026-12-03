@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** v0.45.0 iPad 版：iOS 判定。本地 @tauri-apps/api 版本无 platform()，
- *  Tauri iOS 的 WKWebView UA 含 iPad/iPhone（沙盒里浏览器预览不含，自动走桌面分支）。 */
-function isIOS(): boolean {
-  return typeof navigator !== "undefined" && /iP(hone|ad|od)/.test(navigator.userAgent);
-}
 import { api, onAnswerDone, onAnswerProgress, onAssistantVaultChanged, onEmbedDone, onEmbedProgress, type ExamSpec, type ImageUpload, type OpenResult, type QuestionDoc, type QuestionSummary, type SyncStatusResult, type VaultStats } from "./lib/api";
+import { isIOS } from "./lib/platform";
 import { ensureImportJobListener, getImportJob, subscribeImportJob, estimateImport, formatDuration, type ImportJob } from "./lib/importJob";
 import { getCompactNav, initTheme } from "./lib/theme";
 import VaultPicker from "./components/VaultPicker";
