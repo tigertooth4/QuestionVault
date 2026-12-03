@@ -341,6 +341,8 @@ export const api = {
   currentVault: () => invoke<string | null>("current_vault"),
   createVault: (path: string, name: string) => invoke<OpenResult>("create_vault", { path, name }),
   openVault: (path: string) => invoke<OpenResult>("open_vault", { path }),
+  /** v0.45.0 iPad 版专属：打开/创建应用容器默认题库（桌面无此命令，仅 iOS 调用） */
+  openDefaultVault: () => invoke<OpenResult>("open_default_vault_cmd"),
   closeVault: () => invoke<void>("close_vault"),
   rescan: () => invoke<VaultStats>("rescan"),
   vaultStats: () => invoke<VaultStats>("vault_stats"),
@@ -527,9 +529,9 @@ export async function onTexCompileDone(cb: (d: TexCompileDone) => void): Promise
   return listen<TexCompileDone>("tex-compile-done", (e) => cb(e.payload));
 }
 
-/** 模板样张 PDF 编译完成 */
-export async function onTemplateReady(cb: (d: { name: string; ok: boolean; message: string; preview?: boolean }) => Promise<void> | void): Promise<UnlistenFn> {
-  return listen<{ name: string; ok: boolean; message: string; preview?: boolean }>("template-ready", (e) => cb(e.payload));
+/** 模板样张 PDF 编译完成；失败时 log_path 指向完整 compile.log（含超时前输出）。 */
+export async function onTemplateReady(cb: (d: { name: string; ok: boolean; message: string; preview?: boolean; log_path?: string | null }) => Promise<void> | void): Promise<UnlistenFn> {
+  return listen<{ name: string; ok: boolean; message: string; preview?: boolean; log_path?: string | null }>("template-ready", (e) => cb(e.payload));
 }
 
 // ---------- 批量生成答案 / 答案转写（v0.24.0） ----------

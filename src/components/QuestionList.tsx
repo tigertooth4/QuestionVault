@@ -31,7 +31,8 @@ function QuestionRow({
         if (dragClickSuppressed()) return; // 拖拽结束补发的幽灵点击
         onSelect(q.id);
       }}
-      onMouseDown={(e) => {
+      onPointerDown={(e) => {
+        // v0.45.0：Pointer 事件（鼠标/触屏通用，dndBus 已全面切换）
         if (e.button !== 0) return;
         if ((e.target as HTMLElement).closest("input, button, a")) return;
         ensureDragListeners();

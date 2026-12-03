@@ -15,6 +15,8 @@ export default function TemplateManagerTab() {
   /** v0.31.2 每个模版的样张首页缩略图（data URL，按模版名缓存） */
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [tip, setTip] = useState<string | null>(null);
+  /** 失败样张的完整编译日志；成功或开始新编译时清除。 */
+  const [logPath, setLogPath] = useState<string | null>(null);
 
   const loadPreviews = (list: TemplateInfo[]) => {
     for (const t of list) {
@@ -46,7 +48,9 @@ export default function TemplateManagerTab() {
     void onTemplateReady((t) => {
       // v0.38.7 样张成功但缩略图失败（多为缺 pdftoppm）时明确提示，不再只留一句「生成中」
       const extra = t.ok && t.preview === false ? "；首页缩略图生成失败（请检查是否安装 poppler / pdftoppm），刷新本列表会自动重试" : "";
-      setTip(`模板「${t.name}」样张${t.ok ? "已生成" : "编译失败"}${t.ok ? "" : `：${t.message}`}${extra}`);
+      const failedLog = !t.ok && t.log_path ? t.log_path : null;
+      setLogPath(failedLog);
+      setTip(`模板「${t.name}」样张${t.ok ? "已生成" : "编译失败"}${t.ok ? "" : `：${t.message}`}${extra}${failedLog ? "；完整编译日志已保存" : ""}`);
       refresh();
     }).then((f) => (off = f));
     return () => off?.();
@@ -68,7 +72,9 @@ export default function TemplateManagerTab() {
       return;
     }
     try {
-      await api.templateUpload(tex[0], aux);
+      const uploaded = await api.templateUpload(tex[0], aux);
+      setLogPath(null);
+      setTip(`模版「${uploaded.name}」已入库，样张正在后台编译。首次编译需下载宏包，可能持续数分钟（最多 10 分钟），请保持网络畅通；后续会使用缓存。`);
       refresh();
     } catch (e) {
       alert(`上传模板失败：${e}`);
@@ -88,7 +94,28 @@ export default function TemplateManagerTab() {
           上传模版…
         </button>
       </div>
-      {tip && <div className="text-xs bg-emerald-50 text-emerald-700 rounded p-2">{tip}</div>}
+      {tip && (
+        <div className={`text-xs rounded p-2 ${logPath ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>
+          <div>{tip}</div>
+          {logPath && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => void api.openPath(logPath)}
+                className="px-2 py-1 rounded bg-red-600 text-white hover:bg-red-500"
+              >
+                打开编译日志
+              </button>
+              <button
+                onClick={() => void api.revealPath(logPath)}
+                className="px-2 py-1 rounded border border-red-200 bg-white/70 hover:bg-red-100"
+              >
+                所在文件夹
+              </button>
+              <span className="break-all text-[11px] text-red-500">{logPath}</span>
+            </div>
+          )}
+        </div>
+      )}
       {templates.length === 0 ? (
         <div className="border border-dashed border-stone-300 rounded-lg px-3 py-8 text-center text-stone-400 text-xs">
           还没有模版——点上方按钮上传 .tex 文件，或在试卷导出时用内置默认模版

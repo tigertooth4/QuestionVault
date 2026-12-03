@@ -21,20 +21,20 @@ pub fn find_bin(name: &str) -> Option<PathBuf> {
     #[cfg(not(target_os = "ios"))]
     {
         let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path));
-    }
-    // macOS Homebrew（Apple Silicon / Intel）、系统目录
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    dirs.push(PathBuf::from("/usr/bin"));
-    dirs.push(PathBuf::from("/bin"));
-    // 用户级安装
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        dirs.push(home.join(".cargo/bin"));
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join("homebrew/bin"));
-    }
-    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
+        if let Some(path) = std::env::var_os("PATH") {
+            dirs.extend(std::env::split_paths(&path));
+        }
+        // macOS Homebrew（Apple Silicon / Intel）、系统目录
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+        dirs.push(PathBuf::from("/bin"));
+        // 用户级安装
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            dirs.push(home.join(".cargo/bin"));
+            dirs.push(home.join(".local/bin"));
+            dirs.push(home.join("homebrew/bin"));
+        }
+        dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
     }
 }

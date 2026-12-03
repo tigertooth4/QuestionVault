@@ -987,11 +987,12 @@ export default function ComposeWorkspace({
             <div
               key={q.summary.id}
               data-paper-idx={i}
-              onMouseDown={(e) => {
+              onPointerDown={(e) => {
+                // v0.45.0：Pointer 事件（鼠标/触屏通用，dndBus 已全面切换）
                 if (e.button !== 0) return;
                 if ((e.target as HTMLElement).closest("input, button, a")) return;
                 ensureDragListeners();
-                // v0.41.1：拖动排序整卡走鼠标事件总线（HTML5 拖放在 WKWebView 不可靠）
+                // v0.41.1：拖动排序整卡走指针事件总线（HTML5 拖放在 WKWebView 不可靠）
                 beginDrag(e, {
                   kind: "paper",
                   from: i,

@@ -3,13 +3,15 @@
 use crate::state::{AppState, OpenVault};
 use quizvault_core::chapters;
 use quizvault_core::export::{self, ExamMode, WildcardReport};
+#[cfg(not(target_os = "ios"))]
+use quizvault_core::git as vgit;
 use quizvault_core::model::*;
 use quizvault_core::ocr::PageTranscriber;
 use quizvault_core::pipeline::{self, ImportInput, ImportProgress};
 use quizvault_core::vault::{self, AppSettings, RegisteredVault, Vault, VaultLock};
-use quizvault_core::{answers as qanswers, compose, db::IndexDb, embed as qembed, frontmatter, sync as qsync, tikz};
-#[cfg(not(target_os = "ios"))]
-use quizvault_core::git as vgit;
+use quizvault_core::{
+    answers as qanswers, compose, db::IndexDb, embed as qembed, frontmatter, sync as qsync, tikz,
+};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,11 +40,17 @@ pub fn unregister_vault(path: String) -> Result<(), String> {
 #[tauri::command]
 pub fn current_vault(state: State<AppState>) -> Option<String> {
     let guard = state.current.lock().ok()?;
-    guard.as_ref().map(|o| o.vault.root.to_string_lossy().to_string())
+    guard
+        .as_ref()
+        .map(|o| o.vault.root.to_string_lossy().to_string())
 }
 
 #[tauri::command(async)]
-pub fn create_vault(state: State<'_, AppState>, path: String, name: String) -> Result<OpenResult, String> {
+pub fn create_vault(
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+) -> Result<OpenResult, String> {
     let root = PathBuf::from(&path);
     let v = Vault::create(&root).map_err(|e| format!("{e:#}"))?;
     vault::register_vault(&name, &root).map_err(|e| format!("{e:#}"))?;
@@ -53,10 +61,49 @@ pub fn create_vault(state: State<'_, AppState>, path: String, name: String) -> R
 pub fn open_vault(state: State<'_, AppState>, path: String) -> Result<OpenResult, String> {
     let v = Vault::open(&PathBuf::from(&path)).map_err(|e| format!("{e:#}"))?;
     // 未注册则自动注册（以目录名命名）
-    let registered = vault::list_vaults().map_err(|e| format!("{e:#}"))?.iter().any(|x| x.path == path);
+    let registered = vault::list_vaults()
+        .map_err(|e| format!("{e:#}"))?
+        .iter()
+        .any(|x| x.path == path);
     if !registered {
-        let name = v.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(path.clone());
+        let name = v
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or(path.clone());
         vault::register_vault(&name, &v.root).map_err(|e| format!("{e:#}"))?;
+    }
+    vault::touch_vault(&path).map_err(|e| format!("{e:#}"))?;
+    open_vault_inner(&state, &v, &path)
+}
+
+/// v0.45.0 iPad 版：打开（必要时创建）应用容器 Documents/QuestionVault 默认题库。
+/// iOS 前端启动时自动调用；桌面无此命令（桌面走 VaultPicker 目录浏览）。
+#[cfg(target_os = "ios")]
+#[tauri::command(async)]
+pub fn open_default_vault_cmd(state: State<'_, AppState>) -> Result<OpenResult, String> {
+    let root = vault::default_vault_path().map_err(|e| format!("{e:#}"))?;
+    // 已存在 questions/ 视为已有题库直接打开；否则在容器内创建（目录不存在或非空但无 questions/ 都会报错，给出可读提示）
+    let v = if root.join("questions").is_dir() {
+        Vault::open(&root).map_err(|e| format!("{e:#}"))?
+    } else {
+        if root.exists()
+            && fs::read_dir(&root)
+                .map_err(|e| format!("{e:#}"))?
+                .next()
+                .is_some()
+        {
+            return Err("默认题库目录 Documents/QuestionVault 已存在但不是有效题库（缺少 questions/）。请移除该目录后重开应用。".into());
+        }
+        Vault::create(&root).map_err(|e| format!("{e:#}"))?
+    };
+    let path = root.to_string_lossy().to_string();
+    let registered = vault::list_vaults()
+        .map_err(|e| format!("{e:#}"))?
+        .iter()
+        .any(|x| x.path == path);
+    if !registered {
+        vault::register_vault("默认题库（iPad）", &root).map_err(|e| format!("{e:#}"))?;
     }
     vault::touch_vault(&path).map_err(|e| format!("{e:#}"))?;
     open_vault_inner(&state, &v, &path)
@@ -70,8 +117,15 @@ fn open_vault_inner(state: &State<AppState>, v: &Vault, path: &str) -> Result<Op
     #[cfg(not(target_os = "ios"))]
     let _ = vgit::ensure_repo(&v.root);
     let mut guard = state.current.lock().map_err(|e| e.to_string())?;
-    *guard = Some(OpenVault { vault: v.clone(), _lock: lock, db });
-    Ok(OpenResult { path: path.into(), stats })
+    *guard = Some(OpenVault {
+        vault: v.clone(),
+        _lock: lock,
+        db,
+    });
+    Ok(OpenResult {
+        path: path.into(),
+        stats,
+    })
 }
 
 #[tauri::command]
@@ -93,7 +147,11 @@ pub fn vault_stats(state: State<AppState>) -> Result<VaultStats, String> {
 // ---------- 章节目录管理 ----------
 
 #[tauri::command(async)]
-pub fn questions_set_chapter(state: State<'_, AppState>, ids: Vec<String>, chapter: Option<String>) -> Result<VaultStats, String> {
+pub fn questions_set_chapter(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    chapter: Option<String>,
+) -> Result<VaultStats, String> {
     state.with_vault(|v, _| {
         let n = chapters::set_questions_chapter(v, &ids, chapter.as_deref())?;
         if n == 0 {
@@ -112,7 +170,11 @@ pub fn chapter_create(state: State<'_, AppState>, name: String) -> Result<VaultS
 }
 
 #[tauri::command(async)]
-pub fn chapter_rename(state: State<'_, AppState>, from: String, to: String) -> Result<VaultStats, String> {
+pub fn chapter_rename(
+    state: State<'_, AppState>,
+    from: String,
+    to: String,
+) -> Result<VaultStats, String> {
     state.with_vault(|v, _| {
         chapters::rename_chapter(v, &from, &to)?;
         v.stats()
@@ -174,7 +236,10 @@ pub fn vault_source_categories(state: State<AppState>) -> Result<Vec<String>, St
 
 /// 新增一个自定义来源大类；与固定大类/已有自定义重名时不新增也不报错（幂等）。
 #[tauri::command]
-pub fn vault_source_category_add(state: State<AppState>, name: String) -> Result<Vec<String>, String> {
+pub fn vault_source_category_add(
+    state: State<AppState>,
+    name: String,
+) -> Result<Vec<String>, String> {
     state.with_vault(|v, _| {
         let (list, _) = v.add_source_category(&name)?;
         Ok(list)
@@ -190,7 +255,9 @@ pub fn get_question(state: State<AppState>, id: String) -> Result<Option<Questio
 #[tauri::command]
 pub fn question_images(state: State<AppState>, id: String) -> Result<Vec<String>, String> {
     state.with_vault(|v, db| {
-        let rec = db.get_question(&id)?.ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
+        let rec = db
+            .get_question(&id)?
+            .ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
         let dir = v.questions_dir().join(&rec.relpath);
         let dir = dir.parent().map(|p| p.to_path_buf()).unwrap_or(dir);
         let mut names: Vec<String> = fs::read_dir(&dir)?
@@ -208,30 +275,47 @@ pub fn question_images(state: State<AppState>, id: String) -> Result<Vec<String>
 
 /// 读取题目图片为 base64（前端转 data URL 展示）。
 #[tauri::command]
-pub fn read_question_asset(state: State<AppState>, id: String, filename: String) -> Result<String, String> {
+pub fn read_question_asset(
+    state: State<AppState>,
+    id: String,
+    filename: String,
+) -> Result<String, String> {
     if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
         return Err("非法文件名".into());
     }
     state.with_vault(|v, db| {
-        let rec = db.get_question(&id)?.ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
+        let rec = db
+            .get_question(&id)?
+            .ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
         let dir = v.questions_dir().join(&rec.relpath);
         let dir = dir.parent().map(|p| p.to_path_buf()).unwrap_or(dir);
         let bytes = fs::read(dir.join(&filename))?;
-        Ok(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes))
+        Ok(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &bytes,
+        ))
     })
 }
 
 /// 读取待入库题目图片为 base64。inbox 题目未进 SQLite 索引，read_question_asset
 /// 按 id 查库会「题目不存在」，这里按 batch + 题目目录直接读文件。
 #[tauri::command]
-pub fn read_inbox_asset(state: State<AppState>, batch: String, question_id: String, filename: String) -> Result<String, String> {
+pub fn read_inbox_asset(
+    state: State<AppState>,
+    batch: String,
+    question_id: String,
+    filename: String,
+) -> Result<String, String> {
     if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
         return Err("非法文件名".into());
     }
     state.with_vault(|v, _| {
         let dir = v.inbox_dir().join(&batch).join(format!("q_{question_id}"));
         let bytes = fs::read(dir.join(&filename))?;
-        Ok(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes))
+        Ok(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &bytes,
+        ))
     })
 }
 
@@ -246,12 +330,7 @@ pub struct ImageUpload {
 fn write_uploaded_images(dir: &std::path::Path, images: &[ImageUpload]) -> anyhow::Result<()> {
     use base64::Engine;
     for img in images {
-        let ext = img
-            .name
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_lowercase();
+        let ext = img.name.rsplit('.').next().unwrap_or("").to_lowercase();
         if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
             anyhow::bail!("不支持的图片类型：{}", img.name);
         }
@@ -319,7 +398,9 @@ pub fn update_question(
     images: Option<Vec<ImageUpload>>,
 ) -> Result<(), String> {
     state.with_vault(|v, db| {
-        let rec = db.get_question(&id)?.ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
+        let rec = db
+            .get_question(&id)?
+            .ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
         // 章节归一化；None/空 → 未分类
         doc.meta.chapter = doc
             .meta
@@ -327,15 +408,30 @@ pub fn update_question(
             .as_deref()
             .map(pipeline::normalize_chapter)
             .filter(|s| !s.is_empty());
-        let old_chapter = rec.doc.meta.chapter.clone().unwrap_or_else(|| "未分类".into());
+        let old_chapter = rec
+            .doc
+            .meta
+            .chapter
+            .clone()
+            .unwrap_or_else(|| "未分类".into());
         let new_chapter = doc.meta.chapter.clone().unwrap_or_else(|| "未分类".into());
         if old_chapter != new_chapter {
-            chapters::set_questions_chapter(v, std::slice::from_ref(&id), doc.meta.chapter.as_deref())?;
+            chapters::set_questions_chapter(
+                v,
+                std::slice::from_ref(&id),
+                doc.meta.chapter.as_deref(),
+            )?;
         }
-        let rec = db.get_question(&id)?.ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
+        let rec = db
+            .get_question(&id)?
+            .ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
         let path = v.questions_dir().join(&rec.relpath);
         if let Some(imgs) = images.as_deref().filter(|x| !x.is_empty()) {
-            write_uploaded_images(path.parent().ok_or_else(|| anyhow::anyhow!("题目路径异常"))?, imgs)?;
+            write_uploaded_images(
+                path.parent()
+                    .ok_or_else(|| anyhow::anyhow!("题目路径异常"))?,
+                imgs,
+            )?;
         }
         fs::write(&path, frontmatter::render_question(&doc))?;
         db.upsert_question(&rec.relpath, &doc)?;
@@ -364,7 +460,9 @@ pub fn batch_edit_questions(
 #[tauri::command]
 pub fn delete_question(state: State<AppState>, id: String) -> Result<(), String> {
     state.with_vault(|v, db| {
-        let rec = db.get_question(&id)?.ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
+        let rec = db
+            .get_question(&id)?
+            .ok_or_else(|| anyhow::anyhow!("题目不存在"))?;
         let path = v.questions_dir().join(&rec.relpath);
         if let Some(dir) = path.parent() {
             fs::remove_dir_all(dir)?;
@@ -381,7 +479,12 @@ fn normalize_chapters(chapters: Option<Vec<String>>) -> Option<Vec<String>> {
     let out: Vec<String> = chapters
         .unwrap_or_default()
         .into_iter()
-        .map(|raw| raw.trim().trim_matches(|ch: char| matches!(ch, '/' | '\\')).trim().to_string())
+        .map(|raw| {
+            raw.trim()
+                .trim_matches(|ch: char| matches!(ch, '/' | '\\'))
+                .trim()
+                .to_string()
+        })
         .filter(|name| !name.is_empty())
         .fold(Vec::new(), |mut acc, name| {
             if !acc.iter().any(|x| x == &name) {
@@ -440,7 +543,9 @@ fn spawn_import_job(
     // OCR 通道：云服务 / 本地 PaddleOCR 服务（自动拉起）/ 视觉大模型
     let ocr_cfg = state.ocr_cfg();
     let ocr_mode = match ocr_cfg.mode.as_str() {
-        "paddle" => pipeline::OcrMode::Paddle { url: state.ensure_ocr()? },
+        "paddle" => pipeline::OcrMode::Paddle {
+            url: state.ensure_ocr()?,
+        },
         "paddle_cloud" => pipeline::OcrMode::PaddleCloud {
             api_url: ocr_cfg.cloud_api_url.clone().unwrap_or_default(),
             token: ocr_cfg.cloud_token.clone().unwrap_or_default(),
@@ -448,8 +553,12 @@ fn spawn_import_job(
         _ => pipeline::OcrMode::VisionLlm,
     };
     // 新任务开始前清掉上次的中断/暂停信号
-    state.import_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-    state.import_pause.store(false, std::sync::atomic::Ordering::SeqCst);
+    state
+        .import_cancel
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    state
+        .import_pause
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let app2 = app.clone();
     let cancel = state.import_cancel.clone();
     let pause = state.import_pause.clone();
@@ -461,7 +570,12 @@ fn spawn_import_job(
         let mut first_err: Option<String> = None;
         for (gi, group) in jobs.iter().enumerate() {
             let prefix = if total_groups > 1 {
-                format!("【组 {}/{} · {}】", gi + 1, total_groups, group.force_chapter.as_deref().unwrap_or("根目录"))
+                format!(
+                    "【组 {}/{} · {}】",
+                    gi + 1,
+                    total_groups,
+                    group.force_chapter.as_deref().unwrap_or("根目录")
+                )
             } else {
                 String::new()
             };
@@ -476,25 +590,53 @@ fn spawn_import_job(
                 let _ = app_emit.emit("import-progress", p);
             };
             // 强制章节时不再注入章节白名单（章节由目录结构决定）
-            let ch = if group.force_chapter.is_some() { None } else { chapters.clone() };
+            let ch = if group.force_chapter.is_some() {
+                None
+            } else {
+                chapters.clone()
+            };
             let result = match &group.input {
-                pipeline::ImportInput::Tex(p) => {
-                    pipeline::run_latex_import(&job_id2, &vault, &cfg, p, skip_examples, &cancel, &pause, ch, source.clone(), source_detail.clone(), group.force_chapter.clone(), on_progress)
-                }
-                _ => pipeline::run_import(&job_id2, &vault, &cfg, &group.input, &ocr_mode, screen_exercises, skip_examples, &cancel, &pause, ch, source.clone(), source_detail.clone(), group.force_chapter.clone(), on_progress),
+                pipeline::ImportInput::Tex(p) => pipeline::run_latex_import(
+                    &job_id2,
+                    &vault,
+                    &cfg,
+                    p,
+                    skip_examples,
+                    &cancel,
+                    &pause,
+                    ch,
+                    source.clone(),
+                    source_detail.clone(),
+                    group.force_chapter.clone(),
+                    on_progress,
+                ),
+                _ => pipeline::run_import(
+                    &job_id2,
+                    &vault,
+                    &cfg,
+                    &group.input,
+                    &ocr_mode,
+                    screen_exercises,
+                    skip_examples,
+                    &cancel,
+                    &pause,
+                    ch,
+                    source.clone(),
+                    source_detail.clone(),
+                    group.force_chapter.clone(),
+                    on_progress,
+                ),
             };
             match result {
-                Ok(report) => {
-                    match &mut merged {
-                        Some(m) => {
-                            m.pages += report.pages;
-                            m.questions += report.questions;
-                            m.duplicates += report.duplicates;
-                            m.errors.extend(report.errors);
-                        }
-                        None => merged = Some(report),
+                Ok(report) => match &mut merged {
+                    Some(m) => {
+                        m.pages += report.pages;
+                        m.questions += report.questions;
+                        m.duplicates += report.duplicates;
+                        m.errors.extend(report.errors);
                     }
-                }
+                    None => merged = Some(report),
+                },
                 Err(e) => {
                     let msg = format!("{e:#}");
                     if msg == pipeline::CANCEL_MSG {
@@ -524,13 +666,19 @@ fn spawn_import_job(
         }
         match result {
             Ok(report) => {
-                let _ = app2.emit("import-done", json!({ "ok": true, "report": serde_json::to_value(report).unwrap() }));
+                let _ = app2.emit(
+                    "import-done",
+                    json!({ "ok": true, "report": serde_json::to_value(report).unwrap() }),
+                );
             }
             Err(e) => {
                 let msg = format!("{e:#}");
                 // 中断与失败区分：前端按"已中断"展示，不当作错误
                 let cancelled = msg == pipeline::CANCEL_MSG;
-                let _ = app2.emit("import-done", json!({ "ok": false, "cancelled": cancelled, "error": msg }));
+                let _ = app2.emit(
+                    "import-done",
+                    json!({ "ok": false, "cancelled": cancelled, "error": msg }),
+                );
             }
         }
     });
@@ -539,13 +687,16 @@ fn spawn_import_job(
 
 /// 递归收集文件夹下的图片与 .tex 文件，按相对子目录分组。
 /// 返回 (章节路径, 图片文件, tex 文件)：子目录路径用 "/" 连接即章节路径；根目录文件章节为 None。
-fn collect_by_structure(root: &Path) -> Result<Vec<(Option<String>, Vec<PathBuf>, Vec<PathBuf>)>, String> {
+fn collect_by_structure(
+    root: &Path,
+) -> Result<Vec<(Option<String>, Vec<PathBuf>, Vec<PathBuf>)>, String> {
     fn walk(
         dir: &Path,
         rel: &Path,
         out: &mut Vec<(Option<String>, Vec<PathBuf>, Vec<PathBuf>)>,
     ) -> std::result::Result<(), String> {
-        let rd = fs::read_dir(dir).map_err(|e| format!("读取目录失败（{}）：{e:#}", dir.display()))?;
+        let rd =
+            fs::read_dir(dir).map_err(|e| format!("读取目录失败（{}）：{e:#}", dir.display()))?;
         let mut imgs = Vec::new();
         let mut texs = Vec::new();
         let mut subdirs = Vec::new();
@@ -572,11 +723,20 @@ fn collect_by_structure(root: &Path) -> Result<Vec<(Option<String>, Vec<PathBuf>
                 .map(|c| c.as_os_str().to_string_lossy().to_string())
                 .collect::<Vec<_>>()
                 .join("/");
-            let chapter = if chapter.is_empty() { None } else { Some(chapter) };
+            let chapter = if chapter.is_empty() {
+                None
+            } else {
+                Some(chapter)
+            };
             out.push((chapter, imgs, texs));
         }
         for d in subdirs {
-            walk(&d, &rel.join(d.file_name().ok_or_else(|| "非法子目录名".to_string())?).as_path(), out)?;
+            walk(
+                &d,
+                &rel.join(d.file_name().ok_or_else(|| "非法子目录名".to_string())?)
+                    .as_path(),
+                out,
+            )?;
         }
         Ok(())
     }
@@ -669,23 +829,41 @@ pub fn import_start(
         for (chapter, mut imgs, texs) in groups {
             imgs.sort();
             if !imgs.is_empty() {
-                jobs.push(SpawnGroup { input: ImportInput::Images(imgs), force_chapter: chapter.clone() });
+                jobs.push(SpawnGroup {
+                    input: ImportInput::Images(imgs),
+                    force_chapter: chapter.clone(),
+                });
             }
             // 子文件夹里的每个 .tex 单独一批（同章节）
             for t in texs {
-                jobs.push(SpawnGroup { input: ImportInput::Tex(t), force_chapter: chapter.clone() });
+                jobs.push(SpawnGroup {
+                    input: ImportInput::Tex(t),
+                    force_chapter: chapter.clone(),
+                });
             }
         }
-        return spawn_import_job(app, &state, jobs, chapters, source, source_detail, screen_exercises, skip_examples, None);
+        return spawn_import_job(
+            app,
+            &state,
+            jobs,
+            chapters,
+            source,
+            source_detail,
+            screen_exercises,
+            skip_examples,
+            None,
+        );
     }
 
     create_chapter_meta(&state, &chapters)?;
     let is_tex_dir = |p: &PathBuf| {
-        p.is_dir() && fs::read_dir(p).map(|rd| {
-            rd.filter_map(|e| e.ok()).any(|e| {
-                e.path().extension().and_then(|x| x.to_str()) == Some("tex")
-            })
-        }).unwrap_or(false)
+        p.is_dir()
+            && fs::read_dir(p)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("tex"))
+                })
+                .unwrap_or(false)
     };
     let input = if is_tex_dir(&input_path) {
         ImportInput::Tex(input_path)
@@ -705,14 +883,30 @@ pub fn import_start(
         }
         ImportInput::Images(imgs)
     } else if path.to_lowercase().ends_with(".pdf") {
-        ImportInput::Pdf { path: input_path, pages }
+        ImportInput::Pdf {
+            path: input_path,
+            pages,
+        }
     } else if path.to_lowercase().ends_with(".tex") {
         ImportInput::Tex(input_path)
     } else {
         return Err("请选择 PDF、.tex 文件，或图片/.tex 文件夹".into());
     };
 
-    spawn_import_job(app, &state, vec![SpawnGroup { input, force_chapter: None }], chapters, source, source_detail, screen_exercises, skip_examples, None)
+    spawn_import_job(
+        app,
+        &state,
+        vec![SpawnGroup {
+            input,
+            force_chapter: None,
+        }],
+        chapters,
+        source,
+        source_detail,
+        screen_exercises,
+        skip_examples,
+        None,
+    )
 }
 
 /// 前端剪贴板里的一张图片（DataURL 去掉前缀后的 base64 + 扩展名）。
@@ -782,7 +976,10 @@ pub fn import_paste(
     spawn_import_job(
         app,
         &state,
-        vec![SpawnGroup { input: ImportInput::Images(paths), force_chapter: None }],
+        vec![SpawnGroup {
+            input: ImportInput::Images(paths),
+            force_chapter: None,
+        }],
         chapters,
         source,
         source_detail,
@@ -796,22 +993,30 @@ pub fn import_paste(
 /// 暂停中点中断会先解除暂停，让管线的等待循环看到中断信号。
 #[tauri::command(async)]
 pub fn import_cancel(state: State<'_, AppState>) -> Result<(), String> {
-    state.import_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    state.import_pause.store(false, std::sync::atomic::Ordering::SeqCst);
+    state
+        .import_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state
+        .import_pause
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
 /// 暂停正在运行的导入任务（当前页/题处理完后停住，可随时恢复继续）。
 #[tauri::command(async)]
 pub fn import_pause(state: State<'_, AppState>) -> Result<(), String> {
-    state.import_pause.store(true, std::sync::atomic::Ordering::SeqCst);
+    state
+        .import_pause
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
 /// 恢复已暂停的导入任务，从暂停处继续处理。
 #[tauri::command(async)]
 pub fn import_resume(state: State<'_, AppState>) -> Result<(), String> {
-    state.import_pause.store(false, std::sync::atomic::Ordering::SeqCst);
+    state
+        .import_pause
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
@@ -867,7 +1072,11 @@ fn commit_vault_git(state: &State<AppState>, app: &tauri::AppHandle, message: St
 fn commit_vault_git(_state: &State<AppState>, _app: &tauri::AppHandle, _message: String) {}
 
 #[tauri::command]
-pub fn discard_inbox(state: State<AppState>, batch: String, question_id: String) -> Result<(), String> {
+pub fn discard_inbox(
+    state: State<AppState>,
+    batch: String,
+    question_id: String,
+) -> Result<(), String> {
     state.with_vault(|v, _| pipeline::discard_inbox_item(v, &batch, &question_id))
 }
 
@@ -881,11 +1090,17 @@ pub struct InboxRef {
 /// 批量收入所选题目进题库：逐题移动并重建索引，返回实际收入题数。
 /// v0.26.3：仅在确有题目入库时提交一次 git，而非每次导入。
 #[tauri::command]
-pub fn inbox_accept_batch(state: State<AppState>, app: tauri::AppHandle, refs: Vec<InboxRef>) -> Result<u32, String> {
+pub fn inbox_accept_batch(
+    state: State<AppState>,
+    app: tauri::AppHandle,
+    refs: Vec<InboxRef>,
+) -> Result<u32, String> {
     let n = state.with_vault(|v, db| {
         let mut n = 0u32;
         for r in &refs {
-            let Ok(dst) = pipeline::accept_inbox_item(v, &r.batch, &r.question_id, None) else { continue };
+            let Ok(dst) = pipeline::accept_inbox_item(v, &r.batch, &r.question_id, None) else {
+                continue;
+            };
             n += 1;
             // 与 accept_inbox 相同：单独索引新题，避免全量重扫
             let relpath = dst
@@ -926,7 +1141,11 @@ pub fn inbox_discard_batch(state: State<AppState>, refs: Vec<InboxRef>) -> Resul
 
 /// 读取待确认队列中某题的完整 question.md（预览用）。
 #[tauri::command]
-pub fn read_inbox_question(state: State<AppState>, batch: String, question_id: String) -> Result<String, String> {
+pub fn read_inbox_question(
+    state: State<AppState>,
+    batch: String,
+    question_id: String,
+) -> Result<String, String> {
     state.with_vault(|v, _| {
         let md = v
             .inbox_dir()
@@ -963,7 +1182,11 @@ pub fn update_inbox_question(
 
 /// 待入库题目目录内的图片文件名列表（编辑器粘贴图片时顺延 imgN 编号用）。
 #[tauri::command]
-pub fn inbox_images(state: State<AppState>, batch: String, question_id: String) -> Result<Vec<String>, String> {
+pub fn inbox_images(
+    state: State<AppState>,
+    batch: String,
+    question_id: String,
+) -> Result<Vec<String>, String> {
     state.with_vault(|v, _| {
         let dir = v.inbox_dir().join(&batch).join(format!("q_{question_id}"));
         let mut names: Vec<String> = fs::read_dir(&dir)?
@@ -983,8 +1206,9 @@ pub fn inbox_images(state: State<AppState>, batch: String, question_id: String) 
 /// 与拆页用的 pdftoppm 同套件；打包 App 同样走 find_bin 定位）。
 #[tauri::command]
 pub fn pdf_page_count(path: String) -> Result<u32, String> {
-    let pdfinfo = quizvault_core::bins::find_bin("pdfinfo")
-        .ok_or_else(|| "找不到 pdfinfo（poppler 未安装）。Mac 请先运行：brew install poppler".to_string())?;
+    let pdfinfo = quizvault_core::bins::find_bin("pdfinfo").ok_or_else(|| {
+        "找不到 pdfinfo（poppler 未安装）。Mac 请先运行：brew install poppler".to_string()
+    })?;
     let out = std::process::Command::new(&pdfinfo)
         .arg(&path)
         .output()
@@ -995,7 +1219,10 @@ pub fn pdf_page_count(path: String) -> Result<u32, String> {
     let text = String::from_utf8_lossy(&out.stdout);
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Pages:") {
-            return rest.trim().parse::<u32>().map_err(|e| format!("解析 pdfinfo 输出失败：{e}"));
+            return rest
+                .trim()
+                .parse::<u32>()
+                .map_err(|e| format!("解析 pdfinfo 输出失败：{e}"));
         }
     }
     Err("pdfinfo 输出中没有 Pages 字段".into())
@@ -1030,7 +1257,10 @@ pub fn create_exam(
 /// 范围抽题（组卷工作台）：目录圈定范围 + 过滤条件，在范围内随机抽 count 道。
 /// 候选池用 db.search 按 scope/过滤条件查出（章节前缀匹配在 SQL 层完成）。
 #[tauri::command]
-pub fn exam_draw_scope(state: State<AppState>, req: ScopeDrawRequest) -> Result<ComposeResult, String> {
+pub fn exam_draw_scope(
+    state: State<AppState>,
+    req: ScopeDrawRequest,
+) -> Result<ComposeResult, String> {
     state.with_vault(|_, db| {
         let pool = db.search(
             "",
@@ -1081,7 +1311,9 @@ pub fn export_exam_cmd(
     // v0.29.0：out_dir 前端指定落盘目录（None = 本卷自定义目录 = vault 的 exams/）。
     // v0.30.0：template 为用户模板名（vault templates/ 下，None = 内置模版）；
     // PDF 编译进 <目录>/<试卷名>/output/，完成后发 exam-export-done 事件把结果推给前端。
-    let custom = out_dir.filter(|s| !s.trim().is_empty()).map(std::path::PathBuf::from);
+    let custom = out_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
     let template_name = template.filter(|s| !s.trim().is_empty());
     let (tex_path, pdf_dir, exam_name) = state.with_vault(|v, _| {
         let mode = if with_answers { ExamMode::WithAnswers } else { ExamMode::QuestionsOnly };
@@ -1154,7 +1386,10 @@ pub fn template_list(state: State<'_, AppState>) -> Result<Vec<TemplateInfo>, St
                 if !p.is_dir() {
                     continue;
                 }
-                let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let name = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
                 if !p.join("main.tex").is_file() {
                     continue;
                 }
@@ -1184,7 +1419,10 @@ pub fn template_list(state: State<'_, AppState>) -> Result<Vec<TemplateInfo>, St
 /// v0.31.0 模板通配符体检：解析 templates/<name>/main.tex，归类其中出现的通配符
 /// （文档级 / 题目级 / 段标记 / 未识别），供模版管理 UI 展示。
 #[tauri::command]
-pub fn template_wildcards(state: State<'_, AppState>, name: String) -> Result<WildcardReport, String> {
+pub fn template_wildcards(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<WildcardReport, String> {
     state.with_vault(|v, _| {
         let text = std::fs::read_to_string(export::template_main_tex(&v.templates_dir(), &name))
             .map_err(|e| anyhow::anyhow!("读取模板失败:{e}"))?;
@@ -1195,7 +1433,10 @@ pub fn template_wildcards(state: State<'_, AppState>, name: String) -> Result<Wi
 /// v0.31.2 模板样张首页缩略图（base64 PNG，v0.37.0 起为模板文件夹内 preview.png）。
 /// 重新上传/重新编译后会自动重新生成。
 #[tauri::command]
-pub fn template_preview(state: State<'_, AppState>, name: String) -> Result<Option<String>, String> {
+pub fn template_preview(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Option<String>, String> {
     state.with_vault(|v, _| {
         let p = export::template_dir(&v.templates_dir(), &name).join("preview.png");
         if !p.exists() {
@@ -1203,7 +1444,9 @@ pub fn template_preview(state: State<'_, AppState>, name: String) -> Result<Opti
         }
         use base64::Engine;
         let bytes = std::fs::read(&p).map_err(|e| anyhow::anyhow!("读取缩略图失败：{e}"))?;
-        Ok(Some(base64::engine::general_purpose::STANDARD.encode(bytes)))
+        Ok(Some(
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        ))
     })
 }
 
@@ -1217,11 +1460,18 @@ pub fn export_tex_source(path: String) -> Result<String, String> {
 /// 与 export_exam_cmd 一样把 tectonic 放到后台线程，完成后发 tex-compile-done
 /// 事件（独立于 exam-export-done，不受前端按 exam_id 过滤影响）。
 #[tauri::command(async)]
-pub fn compile_tex_cmd(app: tauri::AppHandle, path: String, content: String) -> Result<String, String> {
+pub fn compile_tex_cmd(
+    app: tauri::AppHandle,
+    path: String,
+    content: String,
+) -> Result<String, String> {
     let tex_path = std::path::PathBuf::from(&path);
     export::write_tex_source(&tex_path, &content).map_err(|e| e.to_string())?;
     // PDF 产物目录与整卷导出一致：<卷目录>/output/
-    let pdf_dir = tex_path.parent().map(|p| p.join("output")).unwrap_or_else(|| std::path::PathBuf::from("output"));
+    let pdf_dir = tex_path
+        .parent()
+        .map(|p| p.join("output"))
+        .unwrap_or_else(|| std::path::PathBuf::from("output"));
     // path 要在闭包外返回，这里克隆一份给闭包（String 非 Copy，move 闭包会拿走所有权）
     let path_for_emit = path.clone();
     std::thread::spawn(move || {
@@ -1314,7 +1564,7 @@ pub fn template_upload(
                 let raw = std::fs::read_to_string(tdir.join("main.tex"))?;
                 std::fs::write(&tmp_tex, export::template_sample_fill(&raw))?;
                 export::stage_template_aux(&tdir, &tmp)?;
-                let r = export::compile_tex_pdf(&tmp_tex, &tmp);
+                let r = export::compile_template_pdf(&tmp_tex, &tmp);
                 // 样张 PDF 落进模板文件夹（卡片预览与「样张」查看用）
                 if r.ok {
                     let _ = std::fs::rename(tmp.join("main.pdf"), tdir.join("sample.pdf"));
@@ -1327,15 +1577,29 @@ pub fn template_upload(
                     ok: false,
                     message: format!("样张编译准备失败:{e}"),
                     pdf_path: None,
+                    log: format!("样张编译准备失败:{e}"),
                 },
             };
             let _ = std::fs::remove_dir_all(&tmp);
+
+            // 每次样张编译都保留完整日志；失败事件把文件路径带给设置页。
+            // 超时进程也会带回来中止前的下载日志，便于区分网络、字体和 TeX 语法问题。
+            let mut message = report.message.clone();
+            let log_path = match export::write_template_compile_log(&tdir, &stem2, &report) {
+                Ok(path) if !report.ok => Some(path.to_string_lossy().to_string()),
+                Ok(_) => None,
+                Err(e) => {
+                    message.push_str(&format!("；日志写入失败：{e}"));
+                    None
+                }
+            };
+
             // v0.38.7 缩略图失败不静默：样张编译成功但 preview.png 没出来（多为缺 pdftoppm）
             // 时，事件里带 preview=false，前端据此提示
             let preview_ok = report.ok && export::template_preview_png(&tdir);
             let _ = app.emit(
                 "template-ready",
-                serde_json::json!({ "name": stem2, "ok": report.ok, "message": report.message, "preview": preview_ok }),
+                serde_json::json!({ "name": stem2, "ok": report.ok, "message": message, "preview": preview_ok, "log_path": log_path }),
             );
         });
         Ok(TemplateInfo {
@@ -1353,7 +1617,10 @@ pub fn template_delete(state: State<'_, AppState>, name: String) -> Result<(), S
     state.with_vault(|v, _| {
         let dir = v.templates_dir();
         // 只保留安全字符（去掉路径分隔符与点号，防目录穿越）
-        let safe: String = name.chars().filter(|c| *c != '/' && *c != '\\' && *c != '.').collect();
+        let safe: String = name
+            .chars()
+            .filter(|c| *c != '/' && *c != '\\' && *c != '.')
+            .collect();
         let _ = std::fs::remove_dir_all(dir.join(&safe));
         // 旧版平铺残留（迁移失败/旧数据）兜底清理
         let _ = std::fs::remove_file(dir.join(format!("{safe}.tex")));
@@ -1382,7 +1649,9 @@ pub fn update_exam_cmd(
     template: Option<String>,
 ) -> Result<(), String> {
     state.with_vault(|_, db| {
-        let spec = db.list_exams()?.into_iter()
+        let spec = db
+            .list_exams()?
+            .into_iter()
             .find(|e| e.id == exam_id)
             .ok_or_else(|| anyhow::anyhow!("试卷不存在"))?;
         let template = match template.map(|s| s.trim().to_string()) {
@@ -1406,7 +1675,10 @@ pub fn update_exam_cmd(
 // ---------- TikZ / 相似题 / 设置 ----------
 
 #[tauri::command(async)]
-pub fn render_tikz_cmd(state: State<'_, AppState>, source: String) -> Result<Option<String>, String> {
+pub fn render_tikz_cmd(
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<Option<String>, String> {
     state.with_vault(|v, _| tikz::render_tikz(&v.tikz_cache_dir(), &source))
 }
 
@@ -1494,7 +1766,11 @@ fn spawn_embed_job(
 /// 写回 `## 答案` 小节；已有答案的题目跳过。独立线程 + 第二条数据库连接，
 /// 全程不占用 vault 主锁；进度走 answer-progress 事件，结果走 answer-done 事件。
 #[tauri::command]
-pub fn generate_answers_start_cmd(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+pub fn generate_answers_start_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<(), String> {
     if ids.is_empty() {
         return Err("请先勾选要生成答案的题目".into());
     }
@@ -1520,18 +1796,24 @@ pub fn generate_answers_start_cmd(app: AppHandle, state: State<'_, AppState>, id
         let outcome = (|| -> Result<qanswers::AnswerGenReport, String> {
             let db = IndexDb::open(&index_path).map_err(|e| format!("{e:#}"))?;
             qanswers::generate_answers(&vault, &db, &cfg, &ids, |done, total, msg| {
-                let _ = app.emit("answer-progress", json!({ "done": done, "total": total, "message": msg }));
+                let _ = app.emit(
+                    "answer-progress",
+                    json!({ "done": done, "total": total, "message": msg }),
+                );
             })
             .map_err(|e| format!("{e:#}"))
         })();
         match outcome {
             Ok(r) => {
-                let _ = app.emit("answer-done", json!({
-                    "ok": true,
-                    "generated": r.generated,
-                    "skipped": r.skipped,
-                    "errors": r.errors,
-                }));
+                let _ = app.emit(
+                    "answer-done",
+                    json!({
+                        "ok": true,
+                        "generated": r.generated,
+                        "skipped": r.skipped,
+                        "errors": r.errors,
+                    }),
+                );
             }
             Err(e) => {
                 let _ = app.emit("answer-done", json!({ "ok": false, "error": e }));
@@ -1548,7 +1830,11 @@ pub fn generate_answers_start_cmd(app: AppHandle, state: State<'_, AppState>, id
 /// 结果走 sync-done 事件。不占用 vault 主锁（同步直接读写 vault 文件夹，
 /// 运行期间请避免同时编辑题目）。
 #[tauri::command]
-pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Option<bool>) -> Result<(), String> {
+pub fn sync_start_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    full_check: Option<bool>,
+) -> Result<(), String> {
     if state.sync_running.swap(true, Ordering::SeqCst) {
         return Ok(()); // 已在同步中，忽略重复点击
     }
@@ -1611,8 +1897,16 @@ pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Op
             );
         });
         // 手动同步不设补传上限；max_heal 只约束下面的每日自动校验
-        let outcome = qsync::run_sync(&root, &cfg, full_check, &cancel, &mut cb, Some(notice.clone()), None)
-            .map_err(|e| format!("{e:#}"));
+        let outcome = qsync::run_sync(
+            &root,
+            &cfg,
+            full_check,
+            &cancel,
+            &mut cb,
+            Some(notice.clone()),
+            None,
+        )
+        .map_err(|e| format!("{e:#}"));
         match outcome {
             Ok(mut r) => {
                 let mut auto_check = false;
@@ -1630,7 +1924,15 @@ pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Op
                     );
                     // v0.44.17：每日自动校验的补传上限 100——「标记已传却远端缺失」的
                     // 病理场景（历史配置错误期上传等）不再静默重传上千个，超限报告由用户手动继续
-                    match qsync::run_sync(&root, &cfg, true, &cancel, &mut cb, Some(notice), Some(100)) {
+                    match qsync::run_sync(
+                        &root,
+                        &cfg,
+                        true,
+                        &cancel,
+                        &mut cb,
+                        Some(notice),
+                        Some(100),
+                    ) {
                         Ok(r2) => {
                             r = r2;
                             auto_check = true;
@@ -1644,22 +1946,28 @@ pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Op
                         }
                     }
                 }
-                let _ = app.emit("sync-done", json!({
-                    "ok": true,
-                    "auto_check": auto_check,
-                    "uploaded": r.uploaded,
-                    "downloaded": r.downloaded,
-                    "unchanged": r.unchanged,
-                    "conflicts": r.conflicts,
-                    "errors": r.errors,
-                    "trusted_reuploaded": r.trusted_reuploaded,
-                    "heal_capped": r.heal_capped,
-                    "heal_remaining": r.heal_remaining,
-                }));
+                let _ = app.emit(
+                    "sync-done",
+                    json!({
+                        "ok": true,
+                        "auto_check": auto_check,
+                        "uploaded": r.uploaded,
+                        "downloaded": r.downloaded,
+                        "unchanged": r.unchanged,
+                        "conflicts": r.conflicts,
+                        "errors": r.errors,
+                        "trusted_reuploaded": r.trusted_reuploaded,
+                        "heal_capped": r.heal_capped,
+                        "heal_remaining": r.heal_remaining,
+                    }),
+                );
             }
             Err(e) => {
                 let cancelled = e.contains("已取消");
-                let _ = app.emit("sync-done", json!({ "ok": false, "cancelled": cancelled, "error": e }));
+                let _ = app.emit(
+                    "sync-done",
+                    json!({ "ok": false, "cancelled": cancelled, "error": e }),
+                );
             }
         }
         running.store(false, Ordering::SeqCst);
@@ -1897,7 +2205,11 @@ pub fn assistant_send_cmd(
 /// v0.34.0 答复助手的写操作审批 / git 提交询问（assistant-event kind=approval|git-ask）。
 /// id 与挂起的请求一致才生效；allow=true 表示允许执行 / 同意提交。
 #[tauri::command]
-pub fn assistant_approve_cmd(state: State<'_, AppState>, id: u64, allow: bool) -> Result<(), String> {
+pub fn assistant_approve_cmd(
+    state: State<'_, AppState>,
+    id: u64,
+    allow: bool,
+) -> Result<(), String> {
     let slot = state.assistant_approval.lock().map_err(|e| e.to_string())?;
     match slot.as_ref() {
         Some((pending_id, tx)) if *pending_id == id => {
@@ -1930,14 +2242,20 @@ pub fn assistant_cancel_cmd(state: State<'_, AppState>) -> Result<(), String> {
 /// 编辑时：把粘贴的答案文本（LaTeX/Markdown 代码）转写为干净的 Markdown 答案。
 /// 无状态命令，不读写题库；结果由前端填入 `## 答案` 小节。
 #[tauri::command]
-pub fn transcribe_answer_text_cmd(state: State<'_, AppState>, text: String) -> Result<String, String> {
+pub fn transcribe_answer_text_cmd(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<String, String> {
     let cfg = state.llm_cfg()?;
     qanswers::transcribe_answer_text(&cfg, &text).map_err(|e| format!("{e:#}"))
 }
 
 /// 编辑时：把答案截图（data URL）转写为 Markdown 答案。无状态命令，不读写题库。
 #[tauri::command]
-pub fn transcribe_answer_image_cmd(state: State<'_, AppState>, image: String) -> Result<String, String> {
+pub fn transcribe_answer_image_cmd(
+    state: State<'_, AppState>,
+    image: String,
+) -> Result<String, String> {
     let cfg = state.llm_cfg()?;
     qanswers::transcribe_answer_image(&cfg, &image).map_err(|e| format!("{e:#}"))
 }
@@ -1945,7 +2263,10 @@ pub fn transcribe_answer_image_cmd(state: State<'_, AppState>, image: String) ->
 /// 待确认队列整批相似度检测（后台）：为每个待导入题目计算与题库现有题目的
 /// 最佳相似度，期间不占用 vault 主锁；进度走 inbox-sim-progress，结果走 inbox-sim-done。
 #[tauri::command]
-pub fn inbox_similarity_start_cmd(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub fn inbox_similarity_start_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     if state.inbox_sim_running.swap(true, Ordering::SeqCst) {
         return Ok(()); // 已在检测中，忽略重复点击
     }
@@ -1988,7 +2309,10 @@ pub fn inbox_similarity_start_cmd(app: AppHandle, state: State<'_, AppState>) ->
                 .collect();
             let db = IndexDb::open(&index_path).map_err(|e| format!("{e:#}"))?;
             let matches = qembed::draft_best_matches(&db, &cfg, &texts, |done, total| {
-                let _ = app.emit("inbox-sim-progress", json!({ "done": done, "total": total }));
+                let _ = app.emit(
+                    "inbox-sim-progress",
+                    json!({ "done": done, "total": total }),
+                );
             })
             .map_err(|e| format!("{e:#}"))?;
             let results = items
@@ -2002,8 +2326,13 @@ pub fn inbox_similarity_start_cmd(app: AppHandle, state: State<'_, AppState>) ->
                                 .ok()
                                 .flatten()
                                 .map(|r| {
-                                    let excerpt: String =
-                                        r.doc.body.chars().filter(|c| *c != '\n').take(120).collect();
+                                    let excerpt: String = r
+                                        .doc
+                                        .body
+                                        .chars()
+                                        .filter(|c| *c != '\n')
+                                        .take(120)
+                                        .collect();
                                     (r.doc.meta.chapter, Some(excerpt))
                                 })
                                 .unwrap_or((None, None));
@@ -2151,7 +2480,10 @@ pub fn inbox_similar_list_cmd(
 
 #[cfg(not(target_os = "ios"))]
 #[tauri::command]
-pub fn git_history_cmd(state: State<AppState>, limit: Option<u32>) -> Result<Vec<CommitInfo>, String> {
+pub fn git_history_cmd(
+    state: State<AppState>,
+    limit: Option<u32>,
+) -> Result<Vec<CommitInfo>, String> {
     state.with_vault(|v, _| vgit::history(&v.root, limit.unwrap_or(200) as usize))
 }
 
@@ -2216,7 +2548,10 @@ pub fn git_merge_cmd(
 
 #[cfg(target_os = "ios")]
 #[tauri::command]
-pub fn git_history_cmd(_state: State<AppState>, _limit: Option<u32>) -> Result<Vec<CommitInfo>, String> {
+pub fn git_history_cmd(
+    _state: State<AppState>,
+    _limit: Option<u32>,
+) -> Result<Vec<CommitInfo>, String> {
     Err("iPad 版暂不支持版本历史，请在 Mac 上查看".into())
 }
 
@@ -2314,9 +2649,19 @@ fn status_from_url(url: Option<String>) -> OcrStatus {
                 pipeline: h.pipeline,
                 error: h.error,
             },
-            Err(e) => OcrStatus { url: Some(u.clone()), ready: false, pipeline: None, error: Some(e.to_string()) },
+            Err(e) => OcrStatus {
+                url: Some(u.clone()),
+                ready: false,
+                pipeline: None,
+                error: Some(e.to_string()),
+            },
         },
-        None => OcrStatus { url: None, ready: false, pipeline: None, error: None },
+        None => OcrStatus {
+            url: None,
+            ready: false,
+            pipeline: None,
+            error: None,
+        },
     }
 }
 
@@ -2348,8 +2693,10 @@ pub fn ocr_stop(state: State<AppState>) {
 #[tauri::command(async)]
 pub fn ocr_test(state: State<'_, AppState>, image_path: String) -> Result<String, String> {
     let url = state.ensure_ocr()?;
-    let t = quizvault_core::ocr::PaddleServerTranscriber::new(&url).map_err(|e| format!("{e:#}"))?;
-    t.transcribe(&PathBuf::from(&image_path)).map_err(|e| format!("{e:#}"))
+    let t =
+        quizvault_core::ocr::PaddleServerTranscriber::new(&url).map_err(|e| format!("{e:#}"))?;
+    t.transcribe(&PathBuf::from(&image_path))
+        .map_err(|e| format!("{e:#}"))
 }
 
 // ---------- 导出中心（v0.30.6）：查看 / 打开导出产物 ----------
@@ -2408,6 +2755,13 @@ pub fn copy_file_cmd(src: String, dest: String) -> Result<(), String> {
 /// 用系统默认应用打开文件（如 PDF 用预览打开）。
 #[tauri::command]
 pub fn open_path_cmd(path: String) -> Result<(), String> {
+    // iOS 无「系统默认应用打开」概念：产物在应用容器 Documents 里，
+    // 用户可在 Files App 中查看；这里显式报错而不是静默空转。
+    #[cfg(target_os = "ios")]
+    {
+        let _ = path;
+        return Err("iPad 版请在「文件」App 中查看导出的文件（应用容器 → Documents）".into());
+    }
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
@@ -2435,6 +2789,12 @@ pub fn open_path_cmd(path: String) -> Result<(), String> {
 /// 在文件管理器中定位该文件（macOS Finder Reveal / Windows 选中 / Linux 打开所在目录）。
 #[tauri::command]
 pub fn reveal_path_cmd(path: String) -> Result<(), String> {
+    // iOS 无 Finder 概念：同 open_path_cmd，指引去 Files App。
+    #[cfg(target_os = "ios")]
+    {
+        let _ = path;
+        return Err("iPad 版请在「文件」App 中查看（应用容器 → Documents）".into());
+    }
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")

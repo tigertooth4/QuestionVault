@@ -1,7 +1,8 @@
-// 共享拖拽总线：基于鼠标事件（WKWebView 的 HTML5 拖放不可靠），
+// 共享拖拽总线：v0.45.0 起基于 Pointer 事件（鼠标/触屏通用；WKWebView 的 HTML5 拖放不可靠），
 // 题目列表与章节树共用同一套拖拽会话。
-// 流程：mousedown → 位移超过 5px 视为开始 → mousemove（qv-dragmove）→ mouseup（qv-dragfinish）
-// 任何时候 ESC / 失焦可取消（qv-dragcancel）。结束后一帧内 click 被抑制，避免 macOS 幽灵点击。
+// 流程：pointerdown → 位移超过 5px 视为开始 → pointermove（qv-dragmove）→ pointerup（qv-dragfinish）
+// 任何时候 ESC / 失焦 / pointercancel（触屏滚动接管）可取消（qv-dragcancel）。
+// 结束后一帧内 click 被抑制，避免 macOS 幽灵点击。
 
 export type DragPayload =
   | { kind: "chapter"; full: string; name: string }
@@ -58,9 +59,9 @@ function cancel() {
   downPos = null;
 }
 
-/** 在源元素的 mousedown 上调用 */
-export function beginDrag(e: React.MouseEvent, p: DragPayload) {
-  if (e.button !== 0) return;
+/** 在源元素的 pointerdown（原 mousedown）上调用 */
+export function beginDrag(e: { button: number; clientX: number; clientY: number }, p: DragPayload) {
+  if (e.button !== 0) return; // 触屏 pointerdown 的 button 也是 0
   downPos = { x: e.clientX, y: e.clientY };
   payload = p;
 }
@@ -71,7 +72,7 @@ function setDraggingUI(on: boolean) {
   if (on) window.getSelection()?.removeAllRanges();
 }
 
-function onMove(e: MouseEvent) {
+function onMove(e: PointerEvent) {
   if (!downPos || !payload) return;
   if (!started) {
     const dx = e.clientX - downPos.x;
@@ -94,8 +95,12 @@ let installed = false;
 export function ensureDragListeners() {
   if (installed) return;
   installed = true;
-  window.addEventListener("mousemove", onMove, true);
-  window.addEventListener("mouseup", onUp, true);
+  // v0.45.0：Pointer 事件覆盖鼠标与触屏（iPad）。capture 阶段监听：
+  // 触屏指针按下后会被浏览器隐式捕获到源元素，capture 阶段 window 仍能收到 move/up。
+  window.addEventListener("pointermove", onMove, true);
+  window.addEventListener("pointerup", onUp, true);
+  // 触屏滚动接管手势（垂直滚动列表）→ 取消拖拽而不是误触 drop
+  window.addEventListener("pointercancel", cancel, true);
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") cancel();
   });

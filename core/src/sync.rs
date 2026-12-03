@@ -134,7 +134,12 @@ pub fn build_plan(local: &[FileMeta], remote: &[FileMeta], state: &SyncState) ->
 
 /// build_plan 的信任开关版：trust=false（全量校验）时「清单没有但指纹说传过」
 /// 一律按待上传处理，远端删除由此真正得到修复。
-pub fn build_plan_with(local: &[FileMeta], remote: &[FileMeta], state: &SyncState, trust: bool) -> SyncPlan {
+pub fn build_plan_with(
+    local: &[FileMeta],
+    remote: &[FileMeta],
+    state: &SyncState,
+    trust: bool,
+) -> SyncPlan {
     let l: BTreeMap<&str, &FileMeta> = local.iter().map(|m| (m.rel.as_str(), m)).collect();
     let r: BTreeMap<&str, &FileMeta> = remote.iter().map(|m| (m.rel.as_str(), m)).collect();
     let mut plan = SyncPlan::default();
@@ -211,7 +216,10 @@ pub fn build_plan_with(local: &[FileMeta], remote: &[FileMeta], state: &SyncStat
 pub fn walk_local(root: &Path, sync_git: bool) -> Result<Vec<FileMeta>> {
     use walkdir::WalkDir;
     let mut out = Vec::new();
-    let it = WalkDir::new(root).follow_links(false).sort_by_file_name().into_iter();
+    let it = WalkDir::new(root)
+        .follow_links(false)
+        .sort_by_file_name()
+        .into_iter();
     for e in it.filter_entry(|e| {
         let n = e.file_name().to_str().unwrap_or("");
         n != ".qb" && (sync_git || n != ".git")
@@ -226,14 +234,20 @@ pub fn walk_local(root: &Path, sync_git: bool) -> Result<Vec<FileMeta>> {
             .with_context(|| format!("路径越出 vault：{}", e.path().display()))?
             .to_string_lossy()
             .replace('\\', "/");
-        let md = e.metadata().with_context(|| format!("读取元数据失败：{rel}"))?;
+        let md = e
+            .metadata()
+            .with_context(|| format!("读取元数据失败：{rel}"))?;
         let mtime = md
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        out.push(FileMeta { rel, size: md.len(), mtime });
+        out.push(FileMeta {
+            rel,
+            size: md.len(),
+            mtime,
+        });
     }
     Ok(out)
 }
@@ -249,6 +263,39 @@ struct DavEntry {
     /// HTTP 日期字符串（getlastmodified）
     mtime_str: String,
     is_dir: bool,
+}
+
+/// v0.45.1：全量列举的诊断信息——写进 .qb/sync.log 定位「列举恒空」类服务器方言问题。
+/// 2026-12-03 实锤案例：清单 GET 正常增长而全量列举 remote=0，两者矛盾导致整库被
+/// 反复误判「远端缺失」补传（用户 sync.log 五连行）。
+#[derive(Default, Debug, Clone)]
+pub struct ListingDiag {
+    /// 服务器实际返回的条目总数（解析后、自身条目过滤前；infinity 与逐目录累计）
+    pub raw_entries: usize,
+    /// 首个有结果的 PROPFIND 状态码（207=正常 multistatus；404/410/409=被当作空目录）
+    pub first_status: Option<u16>,
+    /// 是否走了 Depth: infinity 快路径且服务器接受了
+    pub used_infinity: bool,
+    /// 服务器返回的前几个 href 样例（诊断前缀匹配问题用，最多 3 个）
+    pub sample_hrefs: Vec<String>,
+}
+
+impl ListingDiag {
+    fn record(&mut self, status: u16, entries: &[DavEntry], infinity: bool) {
+        if self.first_status.is_none() {
+            self.first_status = Some(status);
+        }
+        if infinity {
+            self.used_infinity = true;
+        }
+        self.raw_entries += entries.len();
+        for e in entries {
+            if self.sample_hrefs.len() >= 3 {
+                break;
+            }
+            self.sample_hrefs.push(e.href.clone());
+        }
+    }
 }
 
 pub struct DavClient {
@@ -480,6 +527,32 @@ impl DavClient {
         }
     }
 
+    /// 服务器地址的 path 部分（https://host/dav → /dav），与 norm_remote_dir_for 的
+    /// 剥重复段逻辑互为表里：remote_root 里被剥掉的正是这段。
+    fn base_path(&self) -> &str {
+        match self.base.find("://") {
+            Some(i) => {
+                let rest = &self.base[i + 3..];
+                match rest.find('/') {
+                    Some(j) => rest[j..].trim_end_matches('/'),
+                    None => "",
+                }
+            }
+            None => "",
+        }
+    }
+
+    /// 服务器 PROPFIND 响应 href 体系下的路径 = base_path + remote_path。
+    /// URL 拼接只需要 remote_path（base 已含 path 前缀），但服务器返回的 href
+    /// 总是带同一前缀（如 /dav/QuestionVault/MA/...）——只有拼上 base_path
+    /// 后的「规范前缀」才能与 href 做 strip_prefix 比较。
+    /// v0.44.4 起 remote_root 剥掉了 /dav 段，直接拿它比较会全部失配、
+    /// 列举恒为空（2026-12-03 sync.log diag 实锤：status 207、raw 16、
+    /// href 全带 /dav 前缀，remote_root 却是 /QuestionVault/MA）。
+    fn canonical(&self, remote_path: &str) -> String {
+        format!("{}{}", self.base_path(), remote_path)
+    }
+
     fn url(&self, remote_path: &str) -> String {
         // remote_path 形如 "/dav/QuestionVault/x.md"（已含 remote 根）
         format!("{}{}", self.base, encode_path(remote_path))
@@ -489,14 +562,14 @@ impl DavClient {
         reqwest::Method::from_bytes(s.as_bytes()).expect("合法 HTTP 方法名")
     }
 
-    /// PROPFIND Depth:1 列一个目录。返回除去目录自身外的条目。
-    /// 目录不存在的多种服务器方言都视为空返回：
+    /// 执行一次 PROPFIND 并解析 multistatus。返回 (原始条目，含目录自身, 状态码)。
+    /// 目录不存在的多种服务器方言都返回空条目 + 状态码（供上层当空目录处理）：
     /// 404 标准；410 坚果云 Gone；409 AncestorsNotFound（坚果云对祖先缺失的路径）。
-    fn list_dir(&self, remote_dir: &str) -> Result<Vec<DavEntry>> {
+    fn propfind_depth(&self, remote_dir: &str, depth: &str) -> Result<(Vec<DavEntry>, u16)> {
         let resp = self
             .http
             .execute(
-                self.propfind_request(remote_dir, "1")
+                self.propfind_request(remote_dir, depth)
                     .build()
                     .context("构造 PROPFIND 请求失败")?,
             )
@@ -506,7 +579,7 @@ impl DavClient {
             || status == reqwest::StatusCode::GONE
             || status == reqwest::StatusCode::CONFLICT
         {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), status.as_u16()));
         }
         if status == reqwest::StatusCode::PARTIAL_CONTENT {
             bail!("PROPFIND {remote_dir} 返回 206 Partial Content：该目录条目超过服务器单页上限（坚果云为 750），请拆散该目录后再同步");
@@ -520,22 +593,55 @@ impl DavClient {
             );
         }
         let text = resp.text().context("读取 PROPFIND 响应失败")?;
-        let mut entries = parse_multistatus(&text);
-        // 去掉目录自身条目（href == 该目录路径，允许末尾斜杠差异）
-        let self_href = remote_dir.trim_end_matches('/');
-        entries.retain(|e| {
-            let h = e.href.trim_end_matches('/');
-            h != self_href && !h.is_empty()
-        });
-        Ok(entries)
+        Ok((parse_multistatus(&text), status.as_u16()))
+    }
+
+    /// PROPFIND Depth:1 列一个目录。返回 (除去目录自身外的条目, 服务器状态码)。
+    /// 坚果云方言（2026-12-03 sync.log diag 实锤）：Depth:1 被当作 Depth:0，
+    /// 只回目录自身条目；而它的 Depth:infinity 恰好等价于标准 Depth:1（回一层子项）。
+    /// 因此 Depth:1 除自身外一无所获时，用 infinity 重试一次当 Depth:1 用。
+    fn list_dir(&self, remote_dir: &str) -> Result<(Vec<DavEntry>, u16)> {
+        let canonical = self.canonical(remote_dir);
+        let (entries, status) = self.propfind_depth(remote_dir, "1")?;
+        if status == reqwest::StatusCode::MULTI_STATUS.as_u16()
+            && entries
+                .iter()
+                .all(|e| is_self_href(&e.href, remote_dir, &canonical))
+        {
+            // Depth:1 只见自身（或目录本空）：infinite 重试。空目录会多付一次请求，
+            // 但换回的是「非空目录不再被当空目录」的正确性。
+            if let Ok((entries2, status2)) = self.propfind_depth(remote_dir, "infinity") {
+                if status2 == reqwest::StatusCode::MULTI_STATUS.as_u16() {
+                    let mut es = entries2;
+                    es.retain(|e| !is_self_href(&e.href, remote_dir, &canonical));
+                    return Ok((es, status2));
+                }
+            }
+        }
+        let mut es = entries;
+        es.retain(|e| !is_self_href(&e.href, remote_dir, &canonical));
+        Ok((es, status))
     }
 
     /// 构造 PROPFIND 请求（list_dir / probe / list_all 的 infinity 尝试共用）。
-    fn propfind_request(&self, remote_path: &str, depth: &str) -> reqwest::blocking::RequestBuilder {
+    fn propfind_request(
+        &self,
+        remote_path: &str,
+        depth: &str,
+    ) -> reqwest::blocking::RequestBuilder {
         let body = r#"<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>"#;
+        // v0.45.1：集合 URL 必须带尾斜杠——坚果云对无斜杠的 PROPFIND 只返回目录自身
+        // （Depth:1 被当作 Depth:0），全量列举恒为空 → 整库被误判「远端缺失」反复补传
+        // （2026-12-03 用户 sync.log 实锤：清单 GET 正常、列举 remote=0）。
+        // 本方法的调用方（list_dir / probe / list_all）探的全是目录，统一补斜杠无副作用。
+        let path = if remote_path.ends_with('/') {
+            remote_path.to_string()
+        } else {
+            format!("{remote_path}/")
+        };
         self.http
-            .request(Self::dav_method("PROPFIND"), self.url(remote_path))
+            .request(Self::dav_method("PROPFIND"), self.url(&path))
             .header("Depth", depth)
             .header("Authorization", &self.auth)
             .header("Content-Type", "application/xml")
@@ -557,24 +663,27 @@ impl DavClient {
 
     /// 全量列出 remote 根下所有文件。先尝试 Depth: infinity 一次拿全，
     /// 失败（多数服务器禁用 infinity）则退化为逐目录 Depth:1 遍历。
+    /// diag 记录服务器实际响应（状态码/原始条目数/样例 href），写入 .qb/sync.log 供远程诊断。
     pub fn list_all(
         &self,
         remote_root: &str,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(&str, usize, usize),
+        diag: &mut ListingDiag,
     ) -> Result<Vec<FileMeta>> {
-        // infinity 尝试
-        let body = r#"<?xml version="1.0" encoding="utf-8"?>
-<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>"#;
+        // 服务器 href 体系下的根前缀（含 base 的 path 段，如 /dav/QuestionVault/MA）。
+        // 一切 strip_root 比较都在这个前缀上进行——v0.44.4 剥段后的 remote_root
+        // 少了 /dav，直接比较会全灭（2026-12-03 sync.log diag 实锤根因）。
+        let href_root = self.canonical(remote_root);
+
+        // infinity 尝试：一次拿全树（集合 URL 尾斜杠由 propfind_request 保证）。
+        // 坚果云实测只返回一层子项（1934 文件的库 raw=16），所以结果里必须
+        // 含嵌套路径（rel 带 /）才采信为真递归；否则退化为逐目录遍历。
+        // 仅有顶层文件的库会误判→遍历兜底，只是慢一点，不会错。
         let infinity = self
             .http
             .execute(
-                self.http
-                    .request(Self::dav_method("PROPFIND"), self.url(remote_root))
-                    .header("Depth", "infinity")
-                    .header("Authorization", &self.auth)
-                    .header("Content-Type", "application/xml")
-                    .body(body)
+                self.propfind_request(remote_root, "infinity")
                     .build()
                     .context("构造 PROPFIND 请求失败")?,
             )
@@ -583,43 +692,62 @@ impl DavClient {
             .and_then(|r| r.text().ok())
             .map(|t| parse_multistatus(&t));
         if let Some(entries) = infinity {
-            let files = entries_to_files(entries, remote_root);
-            // 拿到了至少一个文件才采信（防止服务器返回空 207 误伤）；
-            // 一个都没拿到则退化为逐目录遍历（空目录也会得到空结果，不会误传）
-            if !files.is_empty() {
+            diag.record(reqwest::StatusCode::MULTI_STATUS.as_u16(), &entries, true);
+            let files = entries_to_files(entries, &href_root);
+            let has_nested = files.iter().any(|f| f.rel.contains('/'));
+            if !files.is_empty() && has_nested {
                 return Ok(files);
             }
         }
 
-        // 逐目录遍历
+        // 逐目录遍历。栈里存「相对 remote_root 的相对路径」（空串 = 根目录），
+        // 不能存服务器 href——href 带 /dav 前缀，直接喂回 url() 会拼出 /dav/dav/...。
         let mut out = Vec::new();
-        let mut dirs: Vec<String> = vec![remote_root.to_string()];
+        let mut dirs: Vec<String> = vec![String::new()];
         let mut scanned = 0usize;
-        while let Some(dir) = dirs.pop() {
+        while let Some(rel) = dirs.pop() {
             if cancel.load(Ordering::SeqCst) {
                 bail!("已取消");
             }
-            let entries = self.list_dir(&dir)?;
+            let dir = if rel.is_empty() {
+                remote_root.to_string()
+            } else {
+                format!("{remote_root}/{rel}")
+            };
+            let (entries, status) = self.list_dir(&dir)?;
+            diag.record(status, &entries, false);
             scanned += 1;
             progress("扫描远端", scanned, scanned);
+            // 当前目录在 href 体系下的前缀（含 /dav），用于从子项 href 里剥名字
+            let dir_canonical = self.canonical(&dir);
             for e in entries {
                 if e.is_dir {
-                    let sub = e.href.trim_end_matches('/').to_string();
-                    if sub.matches('/').count() - remote_root.matches('/').count() > 64 {
+                    let Some(name) = strip_root(&e.href, &dir_canonical) else {
+                        continue;
+                    };
+                    let child_rel = if rel.is_empty() {
+                        name
+                    } else {
+                        format!("{rel}/{name}")
+                    };
+                    if child_rel.matches('/').count() > 64 {
                         continue; // 目录深度保护
                     }
-                    dirs.push(sub);
+                    dirs.push(child_rel);
                 } else {
-                    let rel = match strip_root(&e.href, remote_root) {
-                        Some(r) => r,
-                        None => continue,
+                    let Some(full_rel) = strip_root(&e.href, &href_root) else {
+                        continue;
                     };
                     let mtime = httpdate::parse_http_date(&e.mtime_str)
                         .ok()
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
-                    out.push(FileMeta { rel, size: e.size, mtime });
+                    out.push(FileMeta {
+                        rel: full_rel,
+                        size: e.size,
+                        mtime,
+                    });
                 }
             }
         }
@@ -628,7 +756,13 @@ impl DavClient {
     }
 
     /// GET 下载并回写本地 mtime（下次比对才不至于被当成本地新改动回传）。
-    pub fn download(&self, remote_path: &str, local_path: &Path, mtime_secs: i64, cancel: &AtomicBool) -> Result<()> {
+    pub fn download(
+        &self,
+        remote_path: &str,
+        local_path: &Path,
+        mtime_secs: i64,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let resp = self.send_with_retry(
             &|| {
                 self.http
@@ -644,11 +778,15 @@ impl DavClient {
         if !status.is_success() {
             bail!("下载 {remote_path} 返回 {status}");
         }
-        let bytes = resp.bytes().with_context(|| format!("读取下载内容失败：{remote_path}"))?;
+        let bytes = resp
+            .bytes()
+            .with_context(|| format!("读取下载内容失败：{remote_path}"))?;
         if let Some(parent) = local_path.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("创建目录失败：{}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("创建目录失败：{}", parent.display()))?;
         }
-        fs::write(local_path, &bytes).with_context(|| format!("写入文件失败：{}", local_path.display()))?;
+        fs::write(local_path, &bytes)
+            .with_context(|| format!("写入文件失败：{}", local_path.display()))?;
         // v0.44.11：filetime 弃用，换 std::fs::set_times（Rust 1.75+）
         let t = UNIX_EPOCH + Duration::from_secs(mtime_secs.max(0) as u64);
         let _ = fs::set_times(local_path, fs::FileTimes::new().set_modified(t)); // 回写失败不阻断
@@ -664,12 +802,16 @@ impl DavClient {
         ensured: &Mutex<HashSet<String>>,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        let Some((parent, _)) = remote_file.rsplit_once('/') else { return Ok(()) };
+        let Some((parent, _)) = remote_file.rsplit_once('/') else {
+            return Ok(());
+        };
         if parent.is_empty() {
             return Ok(());
         }
         let chain = {
-            let set = ensured.lock().map_err(|_| anyhow::anyhow!("目录记忆锁中毒"))?;
+            let set = ensured
+                .lock()
+                .map_err(|_| anyhow::anyhow!("目录记忆锁中毒"))?;
             missing_dir_chain(parent, &set)
         };
         for d in chain {
@@ -686,7 +828,8 @@ impl DavClient {
 
     /// PUT 上传（父目录须先经 ensure_parent_dirs 确保）。
     pub fn upload(&self, local_path: &Path, remote_path: &str, cancel: &AtomicBool) -> Result<()> {
-        let bytes = fs::read(local_path).with_context(|| format!("读取文件失败：{}", local_path.display()))?;
+        let bytes = fs::read(local_path)
+            .with_context(|| format!("读取文件失败：{}", local_path.display()))?;
         let resp = self.send_with_retry(
             &|| {
                 self.http
@@ -702,7 +845,10 @@ impl DavClient {
         let status = resp.status();
         if !(status.is_success() || status == reqwest::StatusCode::NO_CONTENT) {
             let t = resp.text().unwrap_or_default();
-            bail!("上传 {remote_path} 返回 {status}：{}", t.chars().take(200).collect::<String>());
+            bail!(
+                "上传 {remote_path} 返回 {status}：{}",
+                t.chars().take(200).collect::<String>()
+            );
         }
         Ok(())
     }
@@ -798,7 +944,11 @@ impl DavClient {
             || status == reqwest::StatusCode::CONFLICT)
         {
             let t = resp.text().unwrap_or_default();
-            bail!("创建远端目录 {dir} 返回 {status}{}：{}", status_hint(status), t.chars().take(200).collect::<String>());
+            bail!(
+                "创建远端目录 {dir} 返回 {status}{}：{}",
+                status_hint(status),
+                t.chars().take(200).collect::<String>()
+            );
         }
         Ok(())
     }
@@ -820,7 +970,11 @@ impl DavClient {
 
     /// 读取远端清单。404/410 → None（清单不存在）；内容损坏也按 None 处理
     /// （调用方会退化为全量列举并回写新清单，自愈）。
-    pub fn get_manifest(&self, remote_root: &str, cancel: &AtomicBool) -> Result<Option<RemoteManifest>> {
+    pub fn get_manifest(
+        &self,
+        remote_root: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<RemoteManifest>> {
         let path = format!("{remote_root}/{MANIFEST_REL}");
         let resp = self.send_with_retry(
             &|| {
@@ -838,14 +992,22 @@ impl DavClient {
             return Ok(None);
         }
         if !status.is_success() {
-            bail!("读取远端清单失败（{path}）返回 {status}{}", status_hint(status));
+            bail!(
+                "读取远端清单失败（{path}）返回 {status}{}",
+                status_hint(status)
+            );
         }
         let text = resp.text().context("读取远端清单内容失败")?;
         Ok(serde_json::from_str(&text).ok())
     }
 
     /// 回写远端清单（上传 `.qv-sync/manifest.json`）。
-    pub fn put_manifest(&self, remote_root: &str, files: &[FileMeta], cancel: &AtomicBool) -> Result<()> {
+    pub fn put_manifest(
+        &self,
+        remote_root: &str,
+        files: &[FileMeta],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let dir = format!("{remote_root}/.qv-sync");
         self.mkcol_all(&dir, cancel)?;
         let manifest = RemoteManifest {
@@ -905,6 +1067,14 @@ fn status_hint(status: reqwest::StatusCode) -> &'static str {
 }
 
 /// 去掉 remote 根前缀得到 rel；不匹配返回 None。
+/// href 是否指向 remote_dir 自身。两种路径体系都要认：
+/// 不带前缀的 remote_dir（/QuestionVault/MA）与带服务器地址 path 前缀的
+/// canonical_dir（/dav/QuestionVault/MA），允许末尾斜杠差异；空 href 视为自身垃圾条目。
+fn is_self_href(href: &str, remote_dir: &str, canonical_dir: &str) -> bool {
+    let h = href.trim_end_matches('/');
+    h.is_empty() || h == remote_dir.trim_end_matches('/') || h == canonical_dir.trim_end_matches('/')
+}
+
 fn strip_root(href: &str, remote_root: &str) -> Option<String> {
     let h = href.trim_end_matches('/');
     let root = remote_root.trim_end_matches('/');
@@ -935,13 +1105,19 @@ fn entries_to_files(entries: Vec<DavEntry>, remote_root: &str) -> Vec<FileMeta> 
         if e.is_dir {
             continue;
         }
-        let Some(rel) = strip_root(&e.href, remote_root) else { continue };
+        let Some(rel) = strip_root(&e.href, remote_root) else {
+            continue;
+        };
         let mtime = httpdate::parse_http_date(&e.mtime_str)
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        out.push(FileMeta { rel, size: e.size, mtime });
+        out.push(FileMeta {
+            rel,
+            size: e.size,
+            mtime,
+        });
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
     out
@@ -968,7 +1144,12 @@ fn parse_multistatus(xml: &str) -> Vec<DavEntry> {
             Event::Start(e) => {
                 let name = e.local_name().as_ref().to_vec();
                 if name == b"response" {
-                    cur = Some(DavEntry { href: String::new(), size: 0, mtime_str: String::new(), is_dir: false });
+                    cur = Some(DavEntry {
+                        href: String::new(),
+                        size: 0,
+                        mtime_str: String::new(),
+                        is_dir: false,
+                    });
                 }
                 if name == b"collection" {
                     if let Some(c) = cur.as_mut() {
@@ -1053,8 +1234,9 @@ fn append_sync_log(
     local_count: usize,
     remote_count: usize,
     report: &SyncReport,
+    diag: Option<&ListingDiag>,
 ) {
-    let line = serde_json::json!({
+    let mut line = serde_json::json!({
         "ts": chrono::Utc::now().to_rfc3339(),
         "full_check": full_check,
         "local": local_count,
@@ -1067,7 +1249,17 @@ fn append_sync_log(
         "heal_remaining": report.heal_remaining,
         "conflicts": report.conflicts.len(),
         "errors": report.errors.len(),
+        // v0.45.1：错误明细（前 5 条）——sync.log 里只看得到数量不知道是谁坏了
+        "errors_detail": report.errors.iter().take(5).collect::<Vec<_>>(),
     });
+    if let Some(d) = diag {
+        line["diag"] = serde_json::json!({
+            "raw": d.raw_entries,
+            "status": d.first_status,
+            "infinity": d.used_infinity,
+            "hrefs": d.sample_hrefs,
+        });
+    }
     let path = vault_root.join(".qb").join("sync.log");
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -1103,12 +1295,22 @@ pub fn test_connection(cfg: &WebDavConfig) -> DavTestResult {
     // 短超时：测试连接只探测状态码，15s 足够；同步传输才用 60s
     let client = match DavClient::new_with_timeout(cfg, 15) {
         Ok(c) => c,
-        Err(e) => return DavTestResult { ok: false, message: format!("配置无效：{e:#}") },
+        Err(e) => {
+            return DavTestResult {
+                ok: false,
+                message: format!("配置无效：{e:#}"),
+            }
+        }
     };
     // 第一步：服务器地址本身（PROPFIND Depth:0 于 server_url）
     let root_status = match client.probe("", "0") {
         Ok(s) => s,
-        Err(e) => return DavTestResult { ok: false, message: format!("无法连接服务器：{e:#}") },
+        Err(e) => {
+            return DavTestResult {
+                ok: false,
+                message: format!("无法连接服务器：{e:#}"),
+            }
+        }
     };
     match root_status {
         s if s == reqwest::StatusCode::MULTI_STATUS || s.is_success() => {}
@@ -1142,22 +1344,39 @@ pub fn test_connection(cfg: &WebDavConfig) -> DavTestResult {
     if !remote_root.is_empty() {
         match client.probe(&remote_root, "0") {
             Ok(s) if s == reqwest::StatusCode::MULTI_STATUS || s.is_success() => {}
-            Ok(s @ (reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE | reqwest::StatusCode::CONFLICT)) => {
+            Ok(
+                s @ (reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::GONE
+                | reqwest::StatusCode::CONFLICT),
+            ) => {
                 return DavTestResult {
                     ok: true,
-                    message: format!("连接成功；远程目录 {remote_root} 尚不存在（{s}），同步时将自动创建"),
+                    message: format!(
+                        "连接成功；远程目录 {remote_root} 尚不存在（{s}），同步时将自动创建"
+                    ),
                 };
             }
             Ok(s) => {
                 return DavTestResult {
                     ok: false,
-                    message: format!("远程目录探测失败：PROPFIND {remote_root} 返回 {s}{}", status_hint(s)),
+                    message: format!(
+                        "远程目录探测失败：PROPFIND {remote_root} 返回 {s}{}",
+                        status_hint(s)
+                    ),
                 };
             }
-            Err(e) => return DavTestResult { ok: false, message: format!("远程目录探测出错：{e:#}") },
+            Err(e) => {
+                return DavTestResult {
+                    ok: false,
+                    message: format!("远程目录探测出错：{e:#}"),
+                }
+            }
         }
     }
-    DavTestResult { ok: true, message: "连接成功".into() }
+    DavTestResult {
+        ok: true,
+        message: "连接成功".into(),
+    }
 }
 
 /// 同步状态（打开题库时检查一次；顶栏同步按钮据此切换图标）。
@@ -1205,7 +1424,10 @@ impl SyncStatusResult {
 /// build_plan 三方比对。清单缺失时不做全量列举（避免每次打开都扫远端），
 /// 按「有待同步」处理（首次使用/清单被清的场景正好需要同步）。
 pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
-    if cfg.server_url.trim().is_empty() || cfg.username.trim().is_empty() || cfg.password.trim().is_empty() {
+    if cfg.server_url.trim().is_empty()
+        || cfg.username.trim().is_empty()
+        || cfg.password.trim().is_empty()
+    {
         return SyncStatusResult::msg(SyncStatus::Unconfigured, "尚未配置 WebDAV（设置 → 同步）");
     }
     // 短超时：状态检查只读清单，10s 内必须有结果——拿不到就按 Error 显示，
@@ -1218,14 +1440,19 @@ pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
     let sync_git = cfg.sync_git_dir.unwrap_or(false);
     let local = match walk_local(vault_root, sync_git) {
         Ok(l) => l,
-        Err(e) => return SyncStatusResult::msg(SyncStatus::Error, format!("读取本地题库失败：{e:#}")),
+        Err(e) => {
+            return SyncStatusResult::msg(SyncStatus::Error, format!("读取本地题库失败：{e:#}"))
+        }
     };
-    let mut remote_files: Vec<FileMeta> = match client.get_manifest(&remote_root, &AtomicBool::new(false)) {
-        Ok(Some(m)) => m.files.into_values().collect(),
-        // 清单缺失 = 远端从未同步过或清单被清：不扫远端，按待同步处理
-        Ok(None) => Vec::new(),
-        Err(e) => return SyncStatusResult::msg(SyncStatus::Error, format!("读取远端清单失败：{e:#}")),
-    };
+    let mut remote_files: Vec<FileMeta> =
+        match client.get_manifest(&remote_root, &AtomicBool::new(false)) {
+            Ok(Some(m)) => m.files.into_values().collect(),
+            // 清单缺失 = 远端从未同步过或清单被清：不扫远端，按待同步处理
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                return SyncStatusResult::msg(SyncStatus::Error, format!("读取远端清单失败：{e:#}"))
+            }
+        };
     remote_files.retain(|f| {
         f.rel != ".qb"
             && !f.rel.starts_with(".qb/")
@@ -1256,7 +1483,11 @@ pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
             state: SyncStatus::Pending,
             uploads: plan.uploads.len(),
             downloads: plan.downloads.len(),
-            message: format!("待上传 {} 个、待下载 {} 个文件", plan.uploads.len(), plan.downloads.len()),
+            message: format!(
+                "待上传 {} 个、待下载 {} 个文件",
+                plan.uploads.len(),
+                plan.downloads.len()
+            ),
             remote_count: remote_files.len(),
             trusted: plan.trusted,
         }
@@ -1298,10 +1529,29 @@ pub fn run_sync(
 
     // 1. 远端视图：默认读清单（1 次 GET）；清单缺失/损坏或要求全量校验时退化为
     //    全量 PROPFIND 遍历并把结果回写为清单（一次性成本）。
-    let scan_remote = |cancel: &AtomicBool, progress: &mut dyn FnMut(&str, usize, usize, &str)| -> Result<Vec<FileMeta>> {
-        let files = client.list_all(&remote_root, cancel, &mut |ph, done, total| progress(ph, done, total, ""))?;
+    let mut listing_diag = ListingDiag::default();
+    let mut scan_remote = |cancel: &AtomicBool,
+                           progress: &mut dyn FnMut(&str, usize, usize, &str)|
+     -> Result<Vec<FileMeta>> {
+        let files = client.list_all(
+            &remote_root,
+            cancel,
+            &mut |ph, done, total| progress(ph, done, total, ""),
+            &mut listing_diag,
+        )?;
         client.put_manifest(&remote_root, &files, cancel)?;
         Ok(files)
+    };
+    // v0.45.1：全量校验前的「旁证」——另取一次清单（1 次 GET）。
+    // 清单显示远端有文件而真实列举为空 = 列举通路故障（服务器方言/编码等），
+    // 此时「远端全缺」的结论不可信，按它补传会把整库反复重传（2026-12-03 实锤）。
+    let manifest_evidence: usize = if full_check {
+        match client.get_manifest(&remote_root, &AtomicBool::new(false)) {
+            Ok(Some(m)) => m.files.len(),
+            _ => 0,
+        }
+    } else {
+        0
     };
     let mut remote_files: Vec<FileMeta> = if full_check {
         progress("扫描远端", 0, 0, "（全量校验，请求量大，请耐心）");
@@ -1325,6 +1575,24 @@ pub fn run_sync(
     let local_files = walk_local(vault_root, sync_git)?;
     if cancel.load(Ordering::SeqCst) {
         bail!("已取消");
+    }
+
+    // v0.45.1：「列举为空 × 清单非空」矛盾守卫——中止并留诊断，绝不整库误传。
+    if full_check && remote_files.is_empty() && manifest_evidence > 0 {
+        let msg = format!(
+            "远端全量列举结果为空，但远端清单显示 {manifest_evidence} 个文件——两者矛盾，列举通路异常（服务器方言或目录配置问题）。已中止本次同步以避免整库误传。请把 .qb/sync.log 尾部发给开发者定性。"
+        );
+        let mut rep = SyncReport::default();
+        rep.errors.push(msg.clone());
+        append_sync_log(
+            vault_root,
+            full_check,
+            local_files.len(),
+            remote_files.len(),
+            &rep,
+            Some(&listing_diag),
+        );
+        bail!("{msg}");
     }
 
     // 3. 计划
@@ -1374,7 +1642,11 @@ pub fn run_sync(
                 "；⚠ {} 个此前标记为已传的文件在远端缺失{}",
                 trusted_reuploaded,
                 if heal_capped {
-                    format!("，本次先补 {} 个，剩 {} 个请手动继续", plan.uploads.len(), heal_remaining)
+                    format!(
+                        "，本次先补 {} 个，剩 {} 个请手动继续",
+                        plan.uploads.len(),
+                        heal_remaining
+                    )
                 } else {
                     String::new()
                 }
@@ -1412,10 +1684,16 @@ pub fn run_sync(
     ops.extend(plan.downloads.iter().map(|r| (OpKind::Down, r.clone())));
     ops.extend(plan.conflicts.iter().map(|r| (OpKind::Conflict, r.clone())));
 
-    let local_map: BTreeMap<String, FileMeta> =
-        local_files.iter().cloned().map(|m| (m.rel.clone(), m)).collect();
-    let remote_map: BTreeMap<String, FileMeta> =
-        remote_files.iter().cloned().map(|m| (m.rel.clone(), m)).collect();
+    let local_map: BTreeMap<String, FileMeta> = local_files
+        .iter()
+        .cloned()
+        .map(|m| (m.rel.clone(), m))
+        .collect();
+    let remote_map: BTreeMap<String, FileMeta> = remote_files
+        .iter()
+        .cloned()
+        .map(|m| (m.rel.clone(), m))
+        .collect();
 
     // 远端「已确认存在」的目录：远端根 + 远端清单里所有文件的父目录链。
     // 上传时据此跳过已存在目录的 MKCOL（万题库从每文件 6-7 请求降到 1 请求）。
@@ -1495,10 +1773,18 @@ pub fn run_sync(
                 }
             }
             if write_manifest {
-                let files: Vec<FileMeta> =
-                    self.view.lock().map(|v| v.values().cloned().collect()).unwrap_or_default();
-                if let Err(e) = self.client.put_manifest(self.remote_root, &files, self.cancel) {
-                    self.record_error(format!("远端清单回写失败（不影响续传，下次同步自愈）：{e:#}"));
+                let files: Vec<FileMeta> = self
+                    .view
+                    .lock()
+                    .map(|v| v.values().cloned().collect())
+                    .unwrap_or_default();
+                if let Err(e) = self
+                    .client
+                    .put_manifest(self.remote_root, &files, self.cancel)
+                {
+                    self.record_error(format!(
+                        "远端清单回写失败（不影响续传，下次同步自愈）：{e:#}"
+                    ));
                 }
             }
         }
@@ -1625,7 +1911,13 @@ pub fn run_sync(
         ts: &ts,
         total,
         ensured: Mutex::new(ensured_seed),
-        view: Mutex::new(remote_files.iter().cloned().map(|m| (m.rel.clone(), m)).collect()),
+        view: Mutex::new(
+            remote_files
+                .iter()
+                .cloned()
+                .map(|m| (m.rel.clone(), m))
+                .collect(),
+        ),
         entries: Mutex::new(state.entries.clone()),
         local_map: &local_map,
         remote_map: &remote_map,
@@ -1641,15 +1933,13 @@ pub fn run_sync(
         let workers = 3.min(ops.len());
         std::thread::scope(|s| {
             for _ in 0..workers {
-                s.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((kind, rel)) = ops.get(i) else { break };
-                        if sh.cancel.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        do_one(&sh, *kind, rel);
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((kind, rel)) = ops.get(i) else { break };
+                    if sh.cancel.load(Ordering::SeqCst) {
+                        break;
                     }
+                    do_one(&sh, *kind, rel);
                 });
             }
         });
@@ -1666,7 +1956,14 @@ pub fn run_sync(
             }
             // 取消也记日志（uploaded 等字段取已完成数，便于排查"停止后续传"类问题）
             let rep = sh.report.lock().map(|r| r.clone()).unwrap_or_default();
-            append_sync_log(vault_root, full_check, local_files.len(), remote_files.len(), &rep);
+            append_sync_log(
+                vault_root,
+                full_check,
+                local_files.len(),
+                remote_files.len(),
+                &rep,
+                Some(&listing_diag),
+            );
             bail!("已取消");
         }
     }
@@ -1703,7 +2000,9 @@ pub fn run_sync(
         }
         let new_files: Vec<FileMeta> = view.values().cloned().collect();
         if let Err(e) = client.put_manifest(&remote_root, &new_files, cancel) {
-            report.errors.push(format!("远端清单回写失败（不影响本次同步，下次将全量校验）：{e:#}"));
+            report.errors.push(format!(
+                "远端清单回写失败（不影响本次同步，下次将全量校验）：{e:#}"
+            ));
         }
         state.entries.clear();
         for l in &fresh_local {
@@ -1724,7 +2023,9 @@ pub fn run_sync(
             state.last_full_check = chrono::Utc::now().timestamp();
         }
         if let Err(e) = save_state(vault_root, &state) {
-            report.errors.push(format!("同步状态保存失败（不影响数据）：{e:#}"));
+            report
+                .errors
+                .push(format!("同步状态保存失败（不影响数据）：{e:#}"));
         }
     }
 
@@ -1736,6 +2037,7 @@ pub fn run_sync(
         local_files.len(),
         remote_files.len(),
         &report,
+        Some(&listing_diag),
     );
 
     Ok(report)
@@ -1750,7 +2052,11 @@ mod tests {
     use super::*;
 
     fn fm(rel: &str, size: u64, mtime: i64) -> FileMeta {
-        FileMeta { rel: rel.into(), size, mtime }
+        FileMeta {
+            rel: rel.into(),
+            size,
+            mtime,
+        }
     }
 
     #[test]
@@ -1767,7 +2073,10 @@ mod tests {
         assert!(enc.contains("%E7%AC%AC%E4%B8%80%E7%AB%A0"));
         assert_eq!(decode_path(&enc), zh);
         assert_eq!(decode_path("/dav/a%20b.md"), "/dav/a b.md");
-        assert_eq!(decode_path(&encode_path("/QuestionVault/第一章/a b.md")), "/QuestionVault/第一章/a b.md");
+        assert_eq!(
+            decode_path(&encode_path("/QuestionVault/第一章/a b.md")),
+            "/QuestionVault/第一章/a b.md"
+        );
     }
 
     #[test]
@@ -1798,7 +2107,11 @@ mod tests {
 
     #[test]
     fn build_plan_scenarios() {
-        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
+        let mut state = SyncState {
+            remote_root: "/Q".into(),
+            entries: BTreeMap::new(),
+            last_full_check: 0,
+        };
         // 无记录：仅本地 → 上传；仅远端 → 下载；双端同刻同大小 → 不变；双端都有按 mtime 新者胜
         let local = vec![fm("a.md", 10, 100), fm("b.md", 10, 50), fm("c.md", 10, 200)];
         let remote = vec![fm("b.md", 10, 50), fm("c.md", 10, 300), fm("d.md", 5, 10)];
@@ -1810,7 +2123,15 @@ mod tests {
         assert_eq!(plan.conflicts.len(), 0);
 
         // 有记录：单向变化
-        state.entries.insert("a.md".into(), SyncEntry { local_mtime: 100, local_size: 10, remote_mtime: 90, remote_size: 10 });
+        state.entries.insert(
+            "a.md".into(),
+            SyncEntry {
+                local_mtime: 100,
+                local_size: 10,
+                remote_mtime: 90,
+                remote_size: 10,
+            },
+        );
         let local2 = vec![fm("a.md", 10, 110)]; // 本地变了
         let remote2 = vec![fm("a.md", 10, 90)]; // 远端没变
         let plan = build_plan(&local2, &remote2, &state);
@@ -1825,19 +2146,41 @@ mod tests {
     #[test]
     fn build_plan_resume_trusts_uploaded_fingerprints() {
         // v0.44.7 续传信任：远端清单缺失但本地指纹表明上次已上传成功且本地未再改 → 不重传
-        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
-        let local = vec![fm("up.md", 10, 500), fm("edited.md", 10, 500), fm("never.md", 10, 500)];
+        let mut state = SyncState {
+            remote_root: "/Q".into(),
+            entries: BTreeMap::new(),
+            last_full_check: 0,
+        };
+        let local = vec![
+            fm("up.md", 10, 500),
+            fm("edited.md", 10, 500),
+            fm("never.md", 10, 500),
+        ];
         // up.md：上传口径指纹（remote == local）→ 信任
         state.entries.insert(
             "up.md".into(),
-            SyncEntry { local_mtime: 500, local_size: 10, remote_mtime: 500, remote_size: 10 },
+            SyncEntry {
+                local_mtime: 500,
+                local_size: 10,
+                remote_mtime: 500,
+                remote_size: 10,
+            },
         );
         // edited.md：指纹在，但本地已再改 → 不信任，重传
         state.entries.insert(
             "edited.md".into(),
-            SyncEntry { local_mtime: 500, local_size: 10, remote_mtime: 500, remote_size: 10 },
+            SyncEntry {
+                local_mtime: 500,
+                local_size: 10,
+                remote_mtime: 500,
+                remote_size: 10,
+            },
         );
-        let local = vec![fm("up.md", 10, 500), fm("edited.md", 10, 600), fm("never.md", 10, 500)];
+        let local = vec![
+            fm("up.md", 10, 500),
+            fm("edited.md", 10, 600),
+            fm("never.md", 10, 500),
+        ];
         let plan = build_plan(&local, &[], &state);
         assert_eq!(plan.uploads, vec!["edited.md", "never.md"]);
         assert_eq!(plan.unchanged, 1); // up.md 不重传
@@ -1886,9 +2229,17 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert(
             "questions/第一章/q_1/body.md".into(),
-            FileMeta { rel: "questions/第一章/q_1/body.md".into(), size: 42, mtime: 1733100000 },
+            FileMeta {
+                rel: "questions/第一章/q_1/body.md".into(),
+                size: 42,
+                mtime: 1733100000,
+            },
         );
-        let m = RemoteManifest { version: 1, written_at: 1733100001, files };
+        let m = RemoteManifest {
+            version: 1,
+            written_at: 1733100001,
+            files,
+        };
         let json = serde_json::to_string(&m).unwrap();
         let back: RemoteManifest = serde_json::from_str(&json).unwrap();
         assert_eq!(back.version, 1);
@@ -1908,20 +2259,85 @@ mod tests {
         let c = DavClient::new(&cfg).unwrap();
         // 前导 '/' 与 base 的结尾 '/' 恰好合成一个 '/'（v0.44.1 410 回归的守卫）
         assert_eq!(c.url(""), "https://dav.jianguoyun.com/dav");
-        assert_eq!(c.url("/QuestionVault"), "https://dav.jianguoyun.com/dav/QuestionVault");
-        assert_eq!(c.url("/QuestionVault/第一章/a.md"), "https://dav.jianguoyun.com/dav/QuestionVault/%E7%AC%AC%E4%B8%80%E7%AB%A0/a.md");
+        assert_eq!(
+            c.url("/QuestionVault"),
+            "https://dav.jianguoyun.com/dav/QuestionVault"
+        );
+        assert_eq!(
+            c.url("/QuestionVault/第一章/a.md"),
+            "https://dav.jianguoyun.com/dav/QuestionVault/%E7%AC%AC%E4%B8%80%E7%AB%A0/a.md"
+        );
+    }
+
+    #[test]
+    fn propfind_request_uses_collection_trailing_slash() {
+        // v0.45.1 回归：坚果云对无尾斜杠的 PROPFIND 只返回目录自身（Depth:1 被当
+        // Depth:0），全量列举恒为空 → 整库被误判「远端缺失」反复补传。
+        // 用户 sync.log 实锤（2026-12-03）：清单 GET 正常增长、列举 remote=0。
+        let cfg = WebDavConfig {
+            server_url: "https://dav.jianguoyun.com/dav/".into(),
+            username: "u".into(),
+            password: "p".into(),
+            remote_dir: "/QuestionVault".into(),
+            sync_git_dir: None,
+        };
+        let c = DavClient::new(&cfg).unwrap();
+        // 无斜杠输入 → 补斜杠；中文目录名照常百分号编码
+        let req = c
+            .propfind_request("/QuestionVault/题库", "1")
+            .build()
+            .unwrap();
+        let url = req.url().as_str().to_string();
+        assert!(
+            url.ends_with("/dav/QuestionVault/%E9%A2%98%E5%BA%93/"),
+            "集合 PROPFIND 必须带尾斜杠：{url}"
+        );
+        // 已有斜杠 → 原样保留，不 double
+        let req = c
+            .propfind_request("/QuestionVault/x/", "1")
+            .build()
+            .unwrap();
+        assert!(req.url().as_str().ends_with("/dav/QuestionVault/x/"));
+    }
+
+    #[test]
+    fn listing_diag_records_status_raw_and_samples() {
+        let mut d = ListingDiag::default();
+        let e = |h: &str| DavEntry {
+            href: h.into(),
+            size: 1,
+            mtime_str: String::new(),
+            is_dir: false,
+        };
+        d.record(207, &[e("/dav/Q/a.md"), e("/dav/Q/b.md")], false);
+        d.record(207, &[e("/dav/Q/sub")], true);
+        d.record(207, &[e("/dav/Q/sub/c.md")], false);
+        assert_eq!(d.raw_entries, 4);
+        assert_eq!(d.first_status, Some(207));
+        assert!(d.used_infinity);
+        assert_eq!(
+            d.sample_hrefs,
+            vec!["/dav/Q/a.md", "/dav/Q/b.md", "/dav/Q/sub"]
+        );
+        // 样例上限 3 个
+        let mut d2 = ListingDiag::default();
+        d2.record(207, &[e("1"), e("2"), e("3"), e("4")], false);
+        assert_eq!(d2.sample_hrefs.len(), 3);
     }
 
     #[test]
     fn norm_remote_dir_strips_duplicate_dav_prefix() {
         // v0.44.4 回归：用户把 /dav 填进远程目录 → …/dav/dav/xxx → 坚果云 409 AncestorsNotFound
         let srv = "https://dav.jianguoyun.com/dav/";
-        assert_eq!(norm_remote_dir_for("/dav/QuestionVault", srv), "/QuestionVault");
+        assert_eq!(
+            norm_remote_dir_for("/dav/QuestionVault", srv),
+            "/QuestionVault"
+        );
         assert_eq!(norm_remote_dir_for("/dav", srv), "");
         assert_eq!(norm_remote_dir_for("/QuestionVault", srv), "/QuestionVault");
         assert_eq!(norm_remote_dir_for("", srv), "");
         assert_eq!(norm_remote_dir_for("/dav/dav/x", srv), "/x"); // 多重剥段（理论兜底）
-        // 整段匹配：/davison 不能被 /dav 剥
+                                                                  // 整段匹配：/davison 不能被 /dav 剥
         assert_eq!(norm_remote_dir_for("/davison/x", srv), "/davison/x");
         // 非坚果云服务器不受影响
         let other = "https://example.com/webdav";
@@ -1939,23 +2355,41 @@ mod tests {
         // 期望：续传只上传 f5/f6；f1~f4 全部不重传。
         let local: Vec<FileMeta> = (1..=6).map(|i| fm(&format!("f{i}.md"), 10, i)).collect();
         let remote = vec![fm("f1.md", 10, 1), fm("f2.md", 10, 2)];
-        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
+        let mut state = SyncState {
+            remote_root: "/Q".into(),
+            entries: BTreeMap::new(),
+            last_full_check: 0,
+        };
         // 清单口径指纹（remote 元数据 = 清单记录）
         for i in [1i64, 2] {
             state.entries.insert(
                 format!("f{i}.md"),
-                SyncEntry { local_mtime: i, local_size: 10, remote_mtime: i, remote_size: 10 },
+                SyncEntry {
+                    local_mtime: i,
+                    local_size: 10,
+                    remote_mtime: i,
+                    remote_size: 10,
+                },
             );
         }
         // 上传口径指纹（remote 元数据 = 本地，清单缺失）
         for i in [3i64, 4] {
             state.entries.insert(
                 format!("f{i}.md"),
-                SyncEntry { local_mtime: i, local_size: 10, remote_mtime: i, remote_size: 10 },
+                SyncEntry {
+                    local_mtime: i,
+                    local_size: 10,
+                    remote_mtime: i,
+                    remote_size: 10,
+                },
             );
         }
         let plan = build_plan(&local, &remote, &state);
-        assert_eq!(plan.uploads, vec!["f5.md".to_string(), "f6.md".to_string()], "续传必须只传未传过的");
+        assert_eq!(
+            plan.uploads,
+            vec!["f5.md".to_string(), "f6.md".to_string()],
+            "续传必须只传未传过的"
+        );
         assert_eq!(plan.trusted, 2, "f3/f4 应凭指纹信任");
         // unchanged 含信任文件（信任分支同时累加两者）：f1/f2 不变 + f3/f4 信任 = 4
         assert_eq!(plan.unchanged, 4);
@@ -1971,20 +2405,42 @@ mod tests {
         // v0.44.16 回归守卫（用户实测"点继续同步全部重下，之前的都没了"）：
         // 上传口径指纹 remote_mtime = 本地时钟；全量校验真实列举 = 服务器时钟。
         // 时钟差几秒不得把整库误判为"远端变了"→ 集体下载覆盖本地。
-        let local = vec![fm("a.md", 10, 1000), fm("b.md", 10, 2000), fm("c.md", 10, 3000)];
+        let local = vec![
+            fm("a.md", 10, 1000),
+            fm("b.md", 10, 2000),
+            fm("c.md", 10, 3000),
+        ];
         // 服务器时钟比 Mac 快 7 秒，文件大小一致
-        let remote = vec![fm("a.md", 10, 1007), fm("b.md", 10, 2007), fm("c.md", 10, 3007)];
-        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
+        let remote = vec![
+            fm("a.md", 10, 1007),
+            fm("b.md", 10, 2007),
+            fm("c.md", 10, 3007),
+        ];
+        let mut state = SyncState {
+            remote_root: "/Q".into(),
+            entries: BTreeMap::new(),
+            last_full_check: 0,
+        };
         for (name, m) in [("a.md", 1000i64), ("b.md", 2000), ("c.md", 3000)] {
             // 上传口径：remote 元数据 == 本地
             state.entries.insert(
                 name.to_string(),
-                SyncEntry { local_mtime: m, local_size: 10, remote_mtime: m, remote_size: 10 },
+                SyncEntry {
+                    local_mtime: m,
+                    local_size: 10,
+                    remote_mtime: m,
+                    remote_size: 10,
+                },
             );
         }
         // 场景 1：时钟偏差 + 同大小 → 全库判未变，零下载零上传
         let plan = build_plan_with(&local, &remote, &state, false);
-        assert_eq!(plan.downloads.len(), 0, "时钟偏差不得触发下载：{:?}", plan.downloads);
+        assert_eq!(
+            plan.downloads.len(),
+            0,
+            "时钟偏差不得触发下载：{:?}",
+            plan.downloads
+        );
         assert_eq!(plan.uploads.len(), 0);
         assert_eq!(plan.conflicts.len(), 0);
         assert_eq!(plan.unchanged, 3);
@@ -2038,10 +2494,19 @@ mod tests {
             remote_dir: "/dav/QuestionVault".into(), // 用户误填 /dav 也要能剥
             sync_git_dir: None,
         };
-        assert_eq!(vault_remote_root(&cfg, Path::new("/Users/xj/ProblemVault/Test")), "/QuestionVault/Test");
+        assert_eq!(
+            vault_remote_root(&cfg, Path::new("/Users/xj/ProblemVault/Test")),
+            "/QuestionVault/Test"
+        );
         // 远程目录留空 → 直接用 /vault_key
-        let cfg2 = WebDavConfig { remote_dir: "".into(), ..cfg.clone() };
-        assert_eq!(vault_remote_root(&cfg2, Path::new("/a/My Vault")), "/My Vault");
+        let cfg2 = WebDavConfig {
+            remote_dir: "".into(),
+            ..cfg.clone()
+        };
+        assert_eq!(
+            vault_remote_root(&cfg2, Path::new("/a/My Vault")),
+            "/My Vault"
+        );
         // 根路径无文件夹名 → 兜底 vault
         assert_eq!(vault_remote_root(&cfg2, Path::new("/")), "/vault");
     }
@@ -2054,20 +2519,32 @@ mod tests {
         // 全部缺失：从浅到深
         assert_eq!(
             missing_dir_chain("/Q/Test/questions/ch1", &ensured),
-            vec!["/Q/Test/questions".to_string(), "/Q/Test/questions/ch1".to_string()]
+            vec![
+                "/Q/Test/questions".to_string(),
+                "/Q/Test/questions/ch1".to_string()
+            ]
         );
         // 祖先已确认：只补叶子
         ensured.insert("/Q/Test/questions".into());
-        assert_eq!(missing_dir_chain("/Q/Test/questions/ch1", &ensured), vec!["/Q/Test/questions/ch1".to_string()]);
+        assert_eq!(
+            missing_dir_chain("/Q/Test/questions/ch1", &ensured),
+            vec!["/Q/Test/questions/ch1".to_string()]
+        );
         // 整链已确认：空
         ensured.insert("/Q/Test/questions/ch1".into());
         assert!(missing_dir_chain("/Q/Test/questions/ch1", &ensured).is_empty());
         // 单层且已确认：空；单层缺失：连其祖先一起补（此处 /Q 未确认）
         assert!(missing_dir_chain("/Q/Test", &ensured).is_empty());
-        assert_eq!(missing_dir_chain("/Q/Other", &ensured), vec!["/Q".to_string(), "/Q/Other".to_string()]);
+        assert_eq!(
+            missing_dir_chain("/Q/Other", &ensured),
+            vec!["/Q".to_string(), "/Q/Other".to_string()]
+        );
         // 补上 /Q 后再查：只单层
         ensured.insert("/Q".into());
-        assert_eq!(missing_dir_chain("/Q/Other", &ensured), vec!["/Q/Other".to_string()]);
+        assert_eq!(
+            missing_dir_chain("/Q/Other", &ensured),
+            vec!["/Q/Other".to_string()]
+        );
         // 根/空目录：空
         assert!(missing_dir_chain("", &ensured).is_empty());
         assert!(missing_dir_chain("/", &ensured).is_empty());
@@ -2077,8 +2554,77 @@ mod tests {
     fn strip_root_variants() {
         assert_eq!(strip_root("/dav/Q/a/b.md", "/dav/Q"), Some("a/b.md".into()));
         assert_eq!(strip_root("/dav/Q/", "/dav/Q"), None);
-        assert_eq!(strip_root("https://dav.example.com/dav/Q/a.md", "/dav/Q"), Some("a.md".into()));
+        assert_eq!(
+            strip_root("https://dav.example.com/dav/Q/a.md", "/dav/Q"),
+            Some("a.md".into())
+        );
         assert_eq!(strip_root("/other/x.md", "/dav/Q"), None);
         assert_eq!(strip_root("/a.md", ""), Some("a.md".into()));
+    }
+
+    #[test]
+    fn canonical_href_root_includes_server_base_path() {
+        // v0.45.3 根因回归守卫：base=https://host/dav 时 remote_root 被剥成
+        // /QuestionVault/MA，而服务器 href 永远带 /dav——比较必须走 canonical()。
+        let cfg = WebDavConfig {
+            server_url: "https://dav.jianguoyun.com/dav".into(),
+            username: "u".into(),
+            password: "p".into(),
+            remote_dir: "/dav/QuestionVault".into(),
+            sync_git_dir: None,
+        };
+        let c = DavClient::new(&cfg).unwrap();
+        assert_eq!(c.canonical("/QuestionVault/MA"), "/dav/QuestionVault/MA");
+        assert_eq!(
+            strip_root(
+                "/dav/QuestionVault/MA/questions/第四章/q1/question.md",
+                &c.canonical("/QuestionVault/MA")
+            )
+            .as_deref(),
+            Some("questions/第四章/q1/question.md")
+        );
+        // 不带 base_path 的旧比较方式全灭——正是这次事故的失败模式
+        assert_eq!(
+            strip_root("/dav/QuestionVault/MA/questions/q1/question.md", "/QuestionVault/MA"),
+            None
+        );
+    }
+
+    #[test]
+    fn self_href_filter_matches_both_path_systems() {
+        // 自身条目：两种路径体系（剥段后的 remote_dir 与带 /dav 的 canonical）都要认，
+        // 否则剥不掉自身 → 自身被当子目录无限入栈（v0.45.3 修复时一并加固）。
+        assert!(is_self_href("/QuestionVault/MA", "/QuestionVault/MA", "/dav/QuestionVault/MA"));
+        assert!(is_self_href("/dav/QuestionVault/MA/", "/QuestionVault/MA", "/dav/QuestionVault/MA"));
+        assert!(!is_self_href(
+            "/dav/QuestionVault/MA/questions",
+            "/QuestionVault/MA",
+            "/dav/QuestionVault/MA"
+        ));
+        assert!(is_self_href("", "/x", "/dav/x"));
+    }
+
+    #[test]
+    fn listing_rel_stack_avoids_doubling_base_path() {
+        // 遍历栈存相对路径：子目录名从「带 /dav 的 href」对着「带 /dav 的 canonical 前缀」剥，
+        // 剥下来的名字不含 /dav，拼回 remote_root 后喂给 url() 才不会出现 /dav/dav/...。
+        let href = "/dav/QuestionVault/MA/questions/第四章";
+        let dir_canonical = "/dav/QuestionVault/MA/questions";
+        let name = strip_root(href, dir_canonical).unwrap();
+        assert_eq!(name, "第四章");
+        // 拼回 remote_root（不带 /dav）后 url() 正好得出服务器路径
+        let cfg = WebDavConfig {
+            server_url: "https://dav.jianguoyun.com/dav".into(),
+            username: "u".into(),
+            password: "p".into(),
+            remote_dir: "/dav/QuestionVault".into(),
+            sync_git_dir: None,
+        };
+        let c = DavClient::new(&cfg).unwrap();
+        let rel = format!("questions/{name}");
+        assert_eq!(
+            c.url(&format!("/QuestionVault/MA/{rel}")),
+            "https://dav.jianguoyun.com/dav/QuestionVault/MA/questions/%E7%AC%AC%E5%9B%9B%E7%AB%A0"
+        );
     }
 }

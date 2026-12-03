@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { api, type KnowledgeTag, type VaultStats } from "../lib/api";
 import { beginDrag, dragClickSuppressed, ensureDragListeners, getDragPayload, onDragEvent, type DragPayload } from "../lib/dndBus";
 import { buildChapterTree, collectSubtreePaths, type ChapterNode } from "../lib/chapterTree";
@@ -472,8 +472,8 @@ export default function Sidebar({
     return () => offs.forEach((off) => off());
   });
 
-  /** 行内按下：登记潜在拖拽（复选框/箭头/按钮除外，它们照常工作）。 */
-  const onRowMouseDown = (node: ChapterNode) => (e: ReactMouseEvent) => {
+  /** 行内按下：登记潜在拖拽（复选框/箭头/按钮除外，它们照常工作）。v0.45.0 改用 Pointer 事件。 */
+  const onRowMouseDown = (node: ChapterNode) => (e: ReactPointerEvent) => {
     if (e.button !== 0 || opBusy) return;
     if ((e.target as HTMLElement).closest("input, button:not([data-chapter-label])")) return;
     ensureDragListeners();
@@ -527,7 +527,7 @@ export default function Sidebar({
               setMenu({ x: e.clientX, y: e.clientY, node });
             }}
             title={`拖动：停在行中部 ${DWELL_SEC} 秒放入该目录；停在行上/下边缘出现横线，${DWELL_SEC} 秒后插到该位置`}
-            onMouseDown={onRowMouseDown(node)}
+            onPointerDown={onRowMouseDown(node)}
           >
             {isDropTarget && dropPos !== "on" && (
               <>

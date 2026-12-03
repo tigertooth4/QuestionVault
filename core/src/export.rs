@@ -1096,64 +1096,133 @@ pub struct CompileReport {
     pub message: String,
     /// 编译产物 PDF 路径（成功时）
     pub pdf_path: Option<String>,
+    /// 完整编译输出（含超时前日志）；仅写诊断文件，不随事件序列化大段文本。
+    #[serde(skip)]
+    pub log: String,
 }
 
+/// 把一次模版样张编译的完整输出保存到 templates/<名>/compile.log。
+/// 成功也覆盖写入，避免旧失败日志被误当成最近一次结果。
+pub fn write_template_compile_log(
+    template_dir: &Path,
+    template_name: &str,
+    report: &CompileReport,
+) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(template_dir)?;
+    let path = template_dir.join("compile.log");
+    let text = format!(
+        "QuestionVault 模版样张编译日志\n模版：{}\n结果：{}\n\n{}",
+        template_name, report.message, report.log
+    );
+    fs::write(&path, text)?;
+    Ok(path)
+}
+
+/// 模版样张首次编译需下载 ctex、自定义文档类依赖及字体，冷缓存可能远超 60 秒。
+/// 仅样张使用 10 分钟；普通试卷导出与手动编译仍走 COMPILE_TIMEOUT。
+pub const TEMPLATE_COMPILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// 尽力编译 PDF（tectonic 可用才编译；失败/超时都不影响 .tex 交付）。
-/// v0.20.0 从 export_exam 拆出：由调用方放到后台线程执行——tectonic 最长可跑
-/// COMPILE_TIMEOUT 秒，若在 vault 全局锁内同步执行会冻结整个应用（搜索/统计全卡）。
+/// 由调用方放到后台线程执行，避免在 vault 全局锁内冻结整个应用。
 /// macOS 打包 App 不继承 shell PATH，必须显式定位（Homebrew 在 /opt/homebrew/bin）。
-/// v0.30.0：返回 CompileReport，调用方把结果事件推给前端（此前静默失败，用户看不到 PDF 为何没出现）。
 pub fn compile_tex_pdf(tex_path: &std::path::Path, out_dir: &std::path::Path) -> CompileReport {
+    compile_tex_pdf_with_timeout(tex_path, out_dir, crate::tikz::COMPILE_TIMEOUT)
+}
+
+/// 模版样张专用：允许首次运行完成宏包下载；后续编译会自动命中同一份缓存。
+pub fn compile_template_pdf(
+    tex_path: &std::path::Path,
+    out_dir: &std::path::Path,
+) -> CompileReport {
+    compile_tex_pdf_with_timeout(tex_path, out_dir, TEMPLATE_COMPILE_TIMEOUT)
+}
+
+fn compile_tex_pdf_with_timeout(
+    tex_path: &std::path::Path,
+    out_dir: &std::path::Path,
+    timeout: std::time::Duration,
+) -> CompileReport {
     let Some(tectonic) = crate::bins::find_bin("tectonic") else {
+        let message = "未找到 tectonic：PDF 未编译。请在终端执行 brew install tectonic 后重试（.tex 已照常生成）".to_string();
         return CompileReport {
             ok: false,
-            message: "未找到 tectonic：PDF 未编译。请在终端执行 brew install tectonic 后重试（.tex 已照常生成）".into(),
+            log: message.clone(),
+            message,
             pdf_path: None,
         };
     };
     fs::create_dir_all(out_dir).ok();
     let mut cmd = std::process::Command::new(&tectonic);
     cmd.arg(tex_path).arg("--outdir").arg(out_dir);
-    match crate::tikz::run_with_timeout(&mut cmd, crate::tikz::COMPILE_TIMEOUT) {
-        Some(output) if output.status.success() => {
-            let pdf = tex_path
-                .file_stem()
-                .map(|s| out_dir.join(format!("{}.pdf", s.to_string_lossy())))
-                .filter(|p| p.exists());
-            CompileReport {
-                ok: pdf.is_some(),
-                message: if pdf.is_some() {
-                    "PDF 编译完成".into()
-                } else {
-                    "tectonic 退出码为 0 但未找到 PDF 产物".into()
-                },
-                pdf_path: pdf.map(|p| p.to_string_lossy().to_string()),
-            }
-        }
-        Some(output) => {
-            let tail = String::from_utf8_lossy(&output.stderr);
-            let tail: String = tail
-                .chars()
-                .rev()
-                .take(400)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            CompileReport {
-                ok: false,
-                message: format!("PDF 编译失败：{}", tail.trim()),
-                pdf_path: None,
-            }
-        }
-        None => CompileReport {
+    let Some(run) = crate::tikz::run_with_timeout_detailed(&mut cmd, timeout) else {
+        let message = "无法启动或等待 tectonic 进程；请检查安装与执行权限".to_string();
+        return CompileReport {
             ok: false,
-            message: format!(
-                "PDF 编译超时（{} 秒），已中止（.tex 不受影响）",
-                crate::tikz::COMPILE_TIMEOUT.as_secs()
-            ),
+            log: message.clone(),
+            message,
             pdf_path: None,
-        },
+        };
+    };
+
+    let mut log = format!(
+        "命令：{} {} --outdir {}\n\n===== stdout =====\n{}\n===== stderr =====\n{}",
+        tectonic.display(),
+        tex_path.display(),
+        out_dir.display(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    if run.timed_out {
+        let message = format!(
+            "PDF 编译超时（{} 秒），已中止（.tex 不受影响）；首次编译需下载宏包，请检查网络后重试，已下载内容会进入缓存",
+            timeout.as_secs()
+        );
+        log.push_str(&format!("\n===== QuestionVault =====\n{message}\n"));
+        return CompileReport {
+            ok: false,
+            message,
+            pdf_path: None,
+            log,
+        };
+    }
+
+    let succeeded = run.status.as_ref().map(|s| s.success()).unwrap_or(false);
+    if succeeded {
+        let pdf = tex_path
+            .file_stem()
+            .map(|s| out_dir.join(format!("{}.pdf", s.to_string_lossy())))
+            .filter(|p| p.exists());
+        CompileReport {
+            ok: pdf.is_some(),
+            message: if pdf.is_some() {
+                "PDF 编译完成".into()
+            } else {
+                "tectonic 退出码为 0 但未找到 PDF 产物".into()
+            },
+            pdf_path: pdf.map(|p| p.to_string_lossy().to_string()),
+            log,
+        }
+    } else {
+        let source = if run.stderr.is_empty() {
+            &run.stdout
+        } else {
+            &run.stderr
+        };
+        let tail = String::from_utf8_lossy(source);
+        let tail: String = tail
+            .chars()
+            .rev()
+            .take(400)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        CompileReport {
+            ok: false,
+            message: format!("PDF 编译失败：{}", tail.trim()),
+            pdf_path: None,
+            log,
+        }
     }
 }
 
@@ -1359,6 +1428,30 @@ mod tests {
         // 普通 LaTeX 内容不受影响
         let plain = "\\title{Hello}\\begin{document}$x^2$\\end{document}";
         assert_eq!(template_sample_fill(plain), plain);
+    }
+
+    #[test]
+    fn template_compile_timeout_allows_cold_cache_downloads() {
+        assert_eq!(TEMPLATE_COMPILE_TIMEOUT.as_secs(), 600);
+        assert!(TEMPLATE_COMPILE_TIMEOUT > crate::tikz::COMPILE_TIMEOUT);
+    }
+
+    #[test]
+    fn template_compile_log_is_written_with_full_failure_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let report = CompileReport {
+            ok: false,
+            message: "PDF 编译超时（600 秒）".into(),
+            pdf_path: None,
+            log: "===== stderr =====\nnote: downloading ctex.sty\nfontconfig detail".into(),
+        };
+        let path = write_template_compile_log(tmp.path(), "CAU-exam-template", &report).unwrap();
+        assert_eq!(path, tmp.path().join("compile.log"));
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("CAU-exam-template"));
+        assert!(text.contains("PDF 编译超时（600 秒）"));
+        assert!(text.contains("downloading ctex.sty"));
+        assert!(text.contains("fontconfig detail"));
     }
 
     #[test]

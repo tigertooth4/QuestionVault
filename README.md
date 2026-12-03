@@ -5,7 +5,55 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.44.17
+## 当前版本：v0.45.4
+
+### v0.45.4（2026-12-03）同步：列举为空根因实锤修复
+- **diag 定位双重根因**（v0.45.2 矛盾守卫按设计触发，sync.log 第 8 行）：PROPFIND 返回 `status 207、raw 16`，样例 href 全部带 `/dav` 前缀，而 remote_root 是 `/QuestionVault/MA`——
+  1. **前缀失配**：v0.44.4 的「剥重复段」把 remote_root 里的 `/dav` 剥掉了（URL 拼接不需要），但服务器返回的 href 永远带 `/dav`，`strip_root` 直接比较全部失配 → 16 个条目被全过滤 → 列举恒空。上传/清单/下载不走这条比较所以一直正常
+  2. **Depth 方言**：坚果云的 Depth: infinity 实测只返回一层子项（1934 文件的库 raw=16），而 Depth:1 只返回目录自身（被当 Depth:0）——即使前缀对了，逐目录遍历也会空手而归
+- **修复**：新增 `canonical()`（服务器 href 体系前缀 = base path + remote_root），一切 strip 比较走它；遍历栈改存相对路径，子目录名从带 `/dav` 的 href 对着带 `/dav` 的前缀剥，杜绝 `/dav/dav/...` 二次拼接；`list_dir` 加「Depth:1 只见自身 → infinity 重试当 Depth:1 用」的坚果云兜底；infinity 快路径的结果必须含嵌套路径才采信（防 depth 降级误判），否则退逐目录遍历
+- **回归守卫**：canonical 前缀剥离、双体系自身过滤、相对路径栈防 /dav 翻倍三个新测试
+- 验证：`cargo test` 162 通过、1 忽略；`cargo check --workspace`、`tsc -b`、`vite build` 通过
+- **请做一次验证**：设置 → 同步 → 勾选「同步前全量校验远端」→ 同步。预期播报「远端实际 1934 个文件，待传输 0 个」（首次逐目录列举约 2000 次 PROPFIND，撞 429 会自动退避，耐心等待）；把 `.qb/sync.log` 尾部几行发来确认
+
+### v0.45.3（2026-12-03）
+- **模版样张编译日志落盘**：每次编译把完整 stdout/stderr 写入 `templates/<模版名>/compile.log`；成功也覆盖更新，避免误看旧失败日志。日志头含模版名与结果，正文保留完整命令、下载信息、字体/TeX 错误
+- **超时也保留中止前日志**：新增详细进程执行结果，区分无法启动、超时与正常退出；600 秒超时终止 Tectonic 后仍收回并保存已经产生的输出，不再只剩一句「超时」
+- **失败提示可直接打开日志**：设置 → 模版的失败提示显示完整路径，并提供「打开编译日志」「所在文件夹」；开始新编译或成功后清除旧日志入口
+- 验证：`cargo test` 159 通过、1 忽略（新增日志落盘与超时输出保留回归）；`cargo check --workspace`、`tsc -b`、`vite build` 通过；mock 界面截图确认失败提示与两个日志操作按钮
+
+### v0.45.2（2026-12-03）同步：全量列举恒空根治
+- **sync.log 五连行实锤的根因**：日志显示「清单 GET 正常（50→550 增长）而全量校验列举 remote=0」——上传/清单/下载全部正常，唯独 PROPFIND 列举返回空，每次全量校验都把整库 1934 个文件判成「远端缺失」反复补传。最可能的原因：**坚果云对无尾斜杠的目录 PROPFIND 只返回目录自身**（Depth:1 被当 Depth:0），207 状态正常但条目只有自身一个，过滤后恒为空
+- **修复：集合 PROPFIND 统一补尾斜杠**（`propfind_request` + infinity 快路径），回归测试覆盖中文目录名编码与斜杠不 double
+- **「列举为空 × 清单非空」矛盾守卫**：全量校验前先取一次清单作旁证；清单显示远端有文件而列举为空（矛盾 = 列举通路不可信）→ **中止同步并明确报错**，绝不整库误传——即使还有未覆盖的服务器方言，也不可能再出现循环重传
+- **sync.log 诊断增强**：新增 `diag`（原始条目数 / 首个 PROPFIND 状态码 / 是否 infinity / 前 3 个 href 样例）与 `errors_detail`（前 5 条错误明细）——再有问题凭日志直接定性
+- 验证：`cargo test` 157 通过；`cargo check --workspace` 零警告；`tsc`、`vite build` 通过
+- **请做一次验证**：设置 → 同步 → 勾选「同步前全量校验远端」→ 同步。预期播报「远端实际 N 个文件，待传输 M 个」且 N≈550+；无论结果如何，把 `.qb/sync.log` 尾部几行发来确认
+
+### v0.45.1（2026-12-03）
+- **修复自定义模版首次导入样张必超时**：样张编译单独使用 600 秒时限（原普通 PDF 编译统一 60 秒），允许 Tectonic 冷缓存首次下载 ctex、文档类依赖与字体；普通试卷导出及手动编译仍保持 60 秒，超时提示补充网络与缓存说明
+- **修复大量下载日志阻塞编译进程**：`run_with_timeout` 改为后台线程持续排空 stdout/stderr——旧实现等子进程退出后才读日志，首次下载宏包时管道写满会把 Tectonic 阻塞，最终形成「60 秒超时」假象；新增 2000 行双管道大输出回归测试
+- **模版上传状态提示**：入库后明确显示「首次编译可能持续数分钟（最多 10 分钟），后续使用缓存」，避免等待期间误判为卡死
+- 验证：`cargo test` 157 通过、1 忽略；`cargo check --workspace`、`tsc -b`、`vite build` 通过
+
+### v0.45.0（2026-12-03）iPad 版第 1 期
+- **Tauri 入口拆分（iOS 链接前提）**：`src-tauri` 拆出 `lib.rs`——`run()` 挂 `#[cfg_attr(mobile, tauri::mobile_entry_point)]`，`main.rs` 只剩一行调用；invoke_handler 按平台分支（git 版本历史类命令不进 iOS，iOS 侧补 `open_default_vault_cmd`）。macOS/Windows/Linux 行为不变
+- **iOS 配置目录兜底**：`dirs` 在 iOS 无平台实现（返回 None），`core` 的 `app_config_dir` 增加 iOS 分支——用应用容器 `HOME/Library/Application Support`（可写且稳定）
+- **iPad 默认题库**：iOS 启动/切回时前端自动调用 `open_default_vault_cmd`——在容器 `Documents/QuestionVault`（Files App 可见）自动建/开默认题库；桌面无此命令，仍走 VaultPicker
+- **iPad 布局适配**（`pointer: coarse` 自动生效，不影响桌面）：
+  - 章节/筛选侧栏改**抽屉浮层**（工具条最左「章节」按钮唤出，点遮罩或选好章节收回）——iPad mini 也能题目列表 + 详情双栏
+  - 鼠标拖拽分隔条（栏宽/助手抽屉）触屏下隐藏；列表栏宽上限按无常驻侧栏计算
+  - 根字号 16→18px：Tailwind v4 全部 rem 计价，按钮/行高/圆角整体 +12.5%，触控目标放大
+- **拖拽总线指针事件化**：dndBus 从 mouse 事件全面切到 Pointer 事件（鼠标/触屏通用），三个拖拽源（题目列表、章节树、组卷题卡）同步改 `onPointerDown`；触屏滚动接管手势（pointercancel）时取消拖拽不误触 drop
+- **vite `host: true`**：`tauri ios dev` 从设备/模拟器可访问开发服务器
+- `open_path_cmd` / `reveal_path_cmd` iOS 显式报错（指引去 Files App），不再静默空转
+- 验证：`cargo test` 153 通过；`cargo check --workspace` 零警告；`tsc`、`vite build` 通过
+- **Mac 侧 iOS 首构建步骤（一次性）**：
+  1. `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`
+  2. `npm install`（如依赖有变动）
+  3. `npm run tauri ios init`（生成 `src-tauri/gen/apple` Xcode 工程；Bundle ID 已含在 tauri.conf.json 的 `identifier`）
+  4. `npm run tauri ios dev`（真机插线 trust 后选设备）或 `npm run tauri ios build`；Xcode 打开 `src-tauri/gen/apple/*.xcworkspace` 可签名/调 Info.plist
+  - 注：沙盒 Linux 无法交叉验证 iOS target——objc2-exception-helper 的 build script 需要 macOS `xcrun`，iOS 编译以 Mac 为准
 
 ### v0.44.17（2026-12-03）
 - **「标记已传却远端缺失」不再静默全量重传**（用户实测：传到 300 停止后再同步，1634 个旧文件被整体重传）：

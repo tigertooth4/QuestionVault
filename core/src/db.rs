@@ -178,13 +178,25 @@ impl IndexDb {
     }
 
     /// 携带文件元数据的写入（file_mtime/file_size 是增量扫描的跳过判据）。
-    pub fn upsert_question_meta(&self, relpath: &str, doc: &QuestionDoc, file_mtime: i64, file_size: i64) -> Result<()> {
+    pub fn upsert_question_meta(
+        &self,
+        relpath: &str,
+        doc: &QuestionDoc,
+        file_mtime: i64,
+        file_size: i64,
+    ) -> Result<()> {
         Self::upsert_on(&self.conn, relpath, doc, file_mtime, file_size)
     }
 
     /// 底层写入：任意 Connection（单条或事务共用）。file_mtime/file_size 为
     /// 增量扫描（scan 跳过未改动文件）的判据，调用方取 fs metadata。
-    fn upsert_on(conn: &Connection, relpath: &str, doc: &QuestionDoc, file_mtime: i64, file_size: i64) -> Result<()> {
+    fn upsert_on(
+        conn: &Connection,
+        relpath: &str,
+        doc: &QuestionDoc,
+        file_mtime: i64,
+        file_size: i64,
+    ) -> Result<()> {
         let m = &doc.meta;
         let knowledge = serde_json::to_string(&m.knowledge)?;
         let keywords = serde_json::to_string(&m.keywords)?;
@@ -223,7 +235,11 @@ impl IndexDb {
     /// 扫描落库（v0.44.9）：全部 upsert + 删除缺失文件单事务提交。
     /// 此前 scan 逐题逐语句 autocommit，1900 题 ≈ 上万次 fsync，是大库打开慢的元凶。
     /// 返回 (新增或更新数, 删除数)。
-    pub fn sync_scan(&mut self, upserts: &[(String, QuestionDoc, i64, i64)], keep: &[String]) -> Result<(u32, u32)> {
+    pub fn sync_scan(
+        &mut self,
+        upserts: &[(String, QuestionDoc, i64, i64)],
+        keep: &[String],
+    ) -> Result<(u32, u32)> {
         let tx = self.conn.transaction()?;
         let mut upserted = 0u32;
         for (rp, doc, mt, sz) in upserts {
@@ -249,8 +265,16 @@ impl IndexDb {
 
     /// relpath → (file_mtime, file_size) 全量预载：增量扫描的跳过判据。
     pub fn file_meta_map(&self) -> Result<std::collections::BTreeMap<String, (i64, i64)>> {
-        let mut stmt = self.conn.prepare("SELECT relpath, file_mtime, file_size FROM questions")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT relpath, file_mtime, file_size FROM questions")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
         let mut map = std::collections::BTreeMap::new();
         for r in rows {
             let (rp, mt, sz) = r?;

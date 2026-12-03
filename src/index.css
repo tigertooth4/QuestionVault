@@ -1014,3 +1014,35 @@ body.qv-dragging * {
   user-select: none !important;
   -webkit-user-select: none !important;
 }
+
+/* v0.45.0 iPad 版：触屏（pointer: coarse）全局适配。
+   Tailwind v4 的间距/字号全部 rem 计价——把根字号从 16px 提到 18px（+12.5%），
+   所有按钮、行高、栏宽、圆角按比例放大，触控目标从 ~24px 提到 ~27px 起步，
+   无需逐个组件改类名。栏宽记忆值（px）不受影响，只影响 rem 部分。 */
+@media (pointer: coarse) {
+  html {
+    font-size: 18px;
+  }
+  /* iPad 上禁用双击缩放带来的 300ms 点击延迟观感（Tauri WKWebView 默认已关，保险） */
+  button,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+  /* 拖拽手柄/热区在触屏上不可见不可用（App.tsx 已按 isCoarse 隐藏），
+     这里兜底禁止 iOS 手势误触发文本选择 */
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  /* 正文内容区恢复可选中复制（与 .qv-nosel 例外规则同思路，全局版） */
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  [contenteditable="true"],
+  .qv-md,
+  .qv-md *,
+  .qv-md-lite,
+  .qv-md-lite * {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}

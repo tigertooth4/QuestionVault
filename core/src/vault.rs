@@ -401,8 +401,26 @@ pub struct RegisteredVault {
     pub last_opened: Option<String>,
 }
 
+/// 平台配置目录根。iOS 上 dirs 无任何平台实现（返回 None），
+/// Tauri iOS 沙盒里 HOME 即应用容器根（/var/mobile/Containers/Data/Application/<UUID>），
+/// 其下 Library/Application Support 可写且在容器内稳定。
+#[cfg(not(target_os = "ios"))]
+fn base_config_dir() -> Option<PathBuf> {
+    dirs::config_dir()
+}
+
+#[cfg(target_os = "ios")]
+fn base_config_dir() -> Option<PathBuf> {
+    std::env::home_dir()
+        .map(|h| h.join("Library").join("Application Support"))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+        })
+}
+
 fn app_config_dir() -> Result<PathBuf> {
-    let dir = dirs::config_dir()
+    let dir = base_config_dir()
         .context("无法确定系统配置目录")?
         .join("QuestionVault");
     fs::create_dir_all(&dir)?;
@@ -411,6 +429,16 @@ fn app_config_dir() -> Result<PathBuf> {
 
 pub fn registry_path() -> Result<PathBuf> {
     Ok(app_config_dir()?.join("vaults.json"))
+}
+
+/// iOS 默认题库路径：应用容器 Documents/QuestionVault（Files App 可见），
+/// v0.45.0 iPad 版第 1 期起 iOS 固定单题库入口（无目录浏览 UI）。
+#[cfg(target_os = "ios")]
+pub fn default_vault_path() -> Result<PathBuf> {
+    let home = std::env::home_dir()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .context("无法确定应用容器目录")?;
+    Ok(home.join("Documents").join("QuestionVault"))
 }
 
 pub fn list_vaults() -> Result<Vec<RegisteredVault>> {
@@ -681,7 +709,10 @@ mod tests {
         let stats = v.scan().unwrap();
         assert_eq!(stats.question_count, 1);
         let rec = db.get_question("q0001").unwrap().unwrap();
-        assert!(rec.doc.body.contains("改后的题干内容"), "增量扫描未拾取改动");
+        assert!(
+            rec.doc.body.contains("改后的题干内容"),
+            "增量扫描未拾取改动"
+        );
     }
 
     #[test]

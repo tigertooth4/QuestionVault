@@ -2076,7 +2076,12 @@ print(json.dumps({"questions": sorted(os.listdir("questions"))}))"#;
         assert_eq!(doc.meta.knowledge, vec!["中值定理"]);
         assert_eq!(doc.meta.score, None);
         assert!(doc.meta.updated.is_some());
-        assert_eq!(doc.body.trim_start(), "求极限。\n", "正文应原样保留: {:?}", doc.body);
+        assert_eq!(
+            doc.body.trim_start(),
+            "求极限。\n",
+            "正文应原样保留: {:?}",
+            doc.body
+        );
 
         // 发明新章节 → 被白名单约束清空（不入库的题不允许出现新章节）
         let args = r#"{"key":"batch-9/x1","fields":{"chapter":"不存在的章节"}}"#;
@@ -2115,7 +2120,10 @@ print(json.dumps({"questions": sorted(os.listdir("questions"))}))"#;
         )
         .unwrap();
         let text = std::fs::read_to_string(qdir.join("question.md")).unwrap();
-        assert_eq!(frontmatter::parse_question(&text).unwrap().meta.chapter, None);
+        assert_eq!(
+            frontmatter::parse_question(&text).unwrap().meta.chapter,
+            None
+        );
 
         // 不存在的 key → 报错且不算写
         let args = r#"{"key":"batch-9/ghost","fields":{"difficulty":3}}"#;
