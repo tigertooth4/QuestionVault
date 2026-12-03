@@ -90,7 +90,7 @@ pub struct SyncState {
 }
 
 /// 同步结果报告（sync-done 事件的载荷）。
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct SyncReport {
     pub uploaded: usize,
     pub downloaded: usize,
@@ -99,6 +99,17 @@ pub struct SyncReport {
     pub conflicts: Vec<String>,
     /// 个别文件失败（整体继续，不中断同步）
     pub errors: Vec<String>,
+    /// v0.44.17：本次待传中「此前被标记为已传（上传口径指纹）却在远端缺失」的数量——
+    /// 大于 0 说明历史上有过"PUT 成功但文件不在当前远程目录"的上传（如早期配置错误期），
+    /// 全量校验会把它们重新上传补齐
+    #[serde(default)]
+    pub trusted_reuploaded: usize,
+    /// v0.44.17：每日自动校验的补传上限（防"标记已传却远端缺失"的病理场景静默重传上千个）
+    #[serde(default)]
+    pub heal_capped: bool,
+    /// heal_capped 时未补传的数量（到设置页勾「同步前全量校验远端」手动继续）
+    #[serde(default)]
+    pub heal_remaining: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +176,19 @@ pub fn build_plan_with(local: &[FileMeta], remote: &[FileMeta], state: &SyncStat
                 }
                 Some(e) => {
                     let local_changed = a.mtime != e.local_mtime || a.size != e.local_size;
-                    let remote_changed = b.mtime != e.remote_mtime || b.size != e.remote_size;
+                    // v0.44.16 时钟源修正：上传口径的指纹（remote == local）其远端 mtime
+                    // 记的是**本地时钟**，而全量校验的真实列举是**服务器时钟**——两者
+                    // 相差几秒就会把整个库误判成"远端变了"→ 集体下载覆盖本地（用户实测
+                    // "重新同步、之前的都没了"）。此类指纹只信大小；远端真实缺失仍会在
+                    // (Some, None) 分支重新上传，远端真实改大改小会被大小比对抓住。
+                    let remote_changed = if b.size != e.remote_size {
+                        true
+                    } else if e.remote_mtime != e.local_mtime || e.remote_size != e.local_size {
+                        // 下载/全量校验口径：远端 mtime 来自真实列举，与 b 同时钟源，可比
+                        b.mtime != e.remote_mtime
+                    } else {
+                        false
+                    };
                     match (local_changed, remote_changed) {
                         (false, false) => plan.unchanged += 1,
                         (true, false) => plan.uploads.push(rel.into()),
@@ -1022,6 +1045,47 @@ fn load_state(vault_root: &Path) -> SyncState {
         .unwrap_or_default()
 }
 
+/// v0.44.17：追加一行同步日志（.qb/sync.log，JSON 行）——每次同步的实际对比数字落盘，
+/// 「标记已传却远端缺失」等争议场景凭日志定性；超过 256KB 时保留尾部 128KB。
+fn append_sync_log(
+    vault_root: &Path,
+    full_check: bool,
+    local_count: usize,
+    remote_count: usize,
+    report: &SyncReport,
+) {
+    let line = serde_json::json!({
+        "ts": chrono::Utc::now().to_rfc3339(),
+        "full_check": full_check,
+        "local": local_count,
+        "remote": remote_count,
+        "uploaded": report.uploaded,
+        "downloaded": report.downloaded,
+        "unchanged": report.unchanged,
+        "trusted_reuploaded": report.trusted_reuploaded,
+        "heal_capped": report.heal_capped,
+        "heal_remaining": report.heal_remaining,
+        "conflicts": report.conflicts.len(),
+        "errors": report.errors.len(),
+    });
+    let path = vault_root.join(".qb").join("sync.log");
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{line}");
+    }
+    if let Ok(md) = fs::metadata(&path) {
+        if md.len() > 256 * 1024 {
+            if let Ok(content) = fs::read_to_string(&path) {
+                let tail = &content[content.len().saturating_sub(128 * 1024)..];
+                let _ = fs::write(&path, tail);
+            }
+        }
+    }
+}
+
 fn save_state(vault_root: &Path, state: &SyncState) -> Result<()> {
     let p = state_path(vault_root);
     if let Some(parent) = p.parent() {
@@ -1216,6 +1280,10 @@ pub fn run_sync(
     cancel: &AtomicBool,
     progress: &mut (dyn FnMut(&str, usize, usize, &str) + Send),
     notice: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    // v0.44.17：补传上限（每日自动校验传 Some(100)，手动同步传 None）。
+    // 「标记已传却远端缺失」的病理场景（历史配置错误期上传等）可能静默触发
+    // 上千个重传——超限则只补一部分并明确报告，由用户决定手动继续。
+    max_heal: Option<usize>,
 ) -> Result<SyncReport> {
     let client = DavClient::new(cfg)?;
     if let Some(n) = notice {
@@ -1267,17 +1335,63 @@ pub fn run_sync(
     }
     // full_check（真实列举远端）时禁用续传信任：远端被外力删除的文件必须重新上传，
     // 否则信任分支会把它们判成"已传"而永远补不回来（v0.44.10 自动校验的修复力所在）。
-    let plan = build_plan_with(&local_files, &remote_files, &state, !full_check);
+    let mut plan = build_plan_with(&local_files, &remote_files, &state, !full_check);
+    // v0.44.17：标注「此前标记已传（上传口径指纹）却待重传」的数量 + 自动校验补传上限
+    let trusted_reuploaded = plan
+        .uploads
+        .iter()
+        .filter(|rel| {
+            state
+                .entries
+                .get(*rel)
+                .map(|e| e.remote_mtime == e.local_mtime && e.remote_size == e.local_size)
+                .unwrap_or(false)
+        })
+        .count();
+    let mut heal_capped = false;
+    let mut heal_remaining = 0usize;
+    if let Some(cap) = max_heal {
+        if plan.uploads.len() > cap {
+            heal_capped = true;
+            heal_remaining = plan.uploads.len() - cap;
+            plan.uploads.truncate(cap);
+        }
+    }
     let total = plan.uploads.len() + plan.downloads.len() + plan.conflicts.len();
-    let report = SyncReport { unchanged: plan.unchanged, ..Default::default() };
+    let report = SyncReport {
+        unchanged: plan.unchanged,
+        trusted_reuploaded,
+        heal_capped,
+        heal_remaining,
+        ..Default::default()
+    };
     // v0.44.11 透明度：全量校验先播报真实对比数字，再开始传输——
     // 「只传真正不同的部分」由此可眼见（远端实际 N 个，待传输 M 个）。
     if full_check {
+        // 标记已传却待重传 >0 = 历史遗留异常（配置错误期上传等），必须让用户看见
+        let detail = if trusted_reuploaded > 0 {
+            format!(
+                "；⚠ {} 个此前标记为已传的文件在远端缺失{}",
+                trusted_reuploaded,
+                if heal_capped {
+                    format!("，本次先补 {} 个，剩 {} 个请手动继续", plan.uploads.len(), heal_remaining)
+                } else {
+                    String::new()
+                }
+            )
+        } else {
+            String::new()
+        };
         progress(
             "全量校验",
             0,
             total,
-            &format!("远端实际 {} 个文件，与本地比对后待传输 {} 个", remote_files.len(), total),
+            &format!(
+                "远端实际 {} 个文件，与本地比对后待传输 {} 个{}",
+                remote_files.len(),
+                total,
+                detail
+            ),
         );
     } else {
         progress("同步", 0, total, "");
@@ -1550,6 +1664,9 @@ pub fn run_sync(
             if let Err(e) = save_state(vault_root, &st) {
                 eprintln!("取消时同步状态落盘失败：{e:#}");
             }
+            // 取消也记日志（uploaded 等字段取已完成数，便于排查"停止后续传"类问题）
+            let rep = sh.report.lock().map(|r| r.clone()).unwrap_or_default();
+            append_sync_log(vault_root, full_check, local_files.len(), remote_files.len(), &rep);
             bail!("已取消");
         }
     }
@@ -1610,6 +1727,16 @@ pub fn run_sync(
             report.errors.push(format!("同步状态保存失败（不影响数据）：{e:#}"));
         }
     }
+
+    // v0.44.17：同步日志（.qb/sync.log，JSON 行）——每次同步的实际对比数字落盘，
+    // 「标记已传却远端缺失」等争议场景可凭日志定性，不再靠猜。
+    append_sync_log(
+        vault_root,
+        full_check,
+        local_files.len(),
+        remote_files.len(),
+        &report,
+    );
 
     Ok(report)
 }
@@ -1837,6 +1964,38 @@ mod tests {
         let plan_fc = build_plan_with(&local, &remote, &state, false);
         assert_eq!(plan_fc.uploads.len(), 4, "全量校验时 f3/f4 也要重传");
         assert_eq!(plan_fc.trusted, 0);
+    }
+
+    #[test]
+    fn full_check_does_not_mass_download_on_clock_skew() {
+        // v0.44.16 回归守卫（用户实测"点继续同步全部重下，之前的都没了"）：
+        // 上传口径指纹 remote_mtime = 本地时钟；全量校验真实列举 = 服务器时钟。
+        // 时钟差几秒不得把整库误判为"远端变了"→ 集体下载覆盖本地。
+        let local = vec![fm("a.md", 10, 1000), fm("b.md", 10, 2000), fm("c.md", 10, 3000)];
+        // 服务器时钟比 Mac 快 7 秒，文件大小一致
+        let remote = vec![fm("a.md", 10, 1007), fm("b.md", 10, 2007), fm("c.md", 10, 3007)];
+        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
+        for (name, m) in [("a.md", 1000i64), ("b.md", 2000), ("c.md", 3000)] {
+            // 上传口径：remote 元数据 == 本地
+            state.entries.insert(
+                name.to_string(),
+                SyncEntry { local_mtime: m, local_size: 10, remote_mtime: m, remote_size: 10 },
+            );
+        }
+        // 场景 1：时钟偏差 + 同大小 → 全库判未变，零下载零上传
+        let plan = build_plan_with(&local, &remote, &state, false);
+        assert_eq!(plan.downloads.len(), 0, "时钟偏差不得触发下载：{:?}", plan.downloads);
+        assert_eq!(plan.uploads.len(), 0);
+        assert_eq!(plan.conflicts.len(), 0);
+        assert_eq!(plan.unchanged, 3);
+        // 场景 2：远端大小真的变了（12 ≠ 10）→ 必须判为远端改动 → 下载
+        let remote_c_changed = vec![fm("c.md", 12, 3007)];
+        let plan_c = build_plan_with(&[fm("c.md", 10, 3000)], &remote_c_changed, &state, false);
+        assert_eq!(plan_c.downloads, vec!["c.md".to_string()]);
+        // 场景 3：远端真实缺失 → 重新上传（自动校验的修复力保留）
+        let remote_missing = vec![fm("a.md", 10, 1007)];
+        let plan3 = build_plan_with(&local, &remote_missing, &state, false);
+        assert_eq!(plan3.uploads, vec!["b.md".to_string(), "c.md".to_string()]);
     }
 
     #[test]

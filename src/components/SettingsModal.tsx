@@ -729,6 +729,15 @@ export default function SettingsModal({
                     {sync.last.conflicts.length > 5 && " …"}
                   </p>
                 )}
+                {/* v0.44.17：标记已传却远端缺失的告警与补传上限说明 */}
+                {!!sync.last.trusted_reuploaded && (
+                  <p className="text-amber-600">
+                    ⚠ {sync.last.trusted_reuploaded} 个此前标记为已传的文件在远端缺失（历史遗留，可能来自早期配置错误时期），已重新上传。
+                    {sync.last.heal_capped
+                      ? `本次自动校验只补了 ${sync.last.uploaded ?? 0} 个，剩 ${sync.last.heal_remaining} 个——勾选下方「同步前全量校验远端」再点同步即可继续补齐。`
+                      : "本地文件内容不受影响。"}
+                  </p>
+                )}
                 {!!sync.last.errors?.length && (
                   <p className="text-red-500">
                     {sync.last.errors.length} 个文件失败：{sync.last.errors.slice(0, 3).join("；")}

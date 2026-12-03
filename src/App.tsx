@@ -147,6 +147,11 @@ export default function App() {
     else setSyncSt({ state: "error", uploads: 0, downloads: 0, message: `上次同步失败：${sync.last.error ?? ""}` });
   }, [sync.last, refreshSyncStatus]);
 
+  // v0.44.16：「已同步但未确认」= 计划为空但仍有信任指纹（上次同步未完成/取消，
+  // 文件靠本地指纹判为已传，远端清单尚未核实）——不得显示实心绿「与远端一致」
+  const unverified =
+    !sync.running && syncSt?.state === "synced" && (syncSt.trusted ?? 0) > 0;
+
   /** 顶栏同步按钮：直接点开始同步（未配置时按钮呈不可用样式） */
   const headerSyncStart = () => {
     if (!davReady || sync.running) return;
@@ -655,15 +660,17 @@ export default function App() {
                   ? "同步中…"
                   : syncSt?.state === "error"
                     ? syncSt.message
-                    : syncSt?.state === "synced"
-                      ? `与远端一致（远端清单 ${syncSt.remote_count ?? "?"} 个文件${
+                    : unverified
+                      ? `${sync.last?.cancelled ? "上次同步已取消。" : "上次同步未完成。"}${
                           syncSt.trusted
-                            ? `，其中 ${syncSt.trusted} 个凭本地信任指纹（每日自动校验兜底）`
-                            : ""
-                        }）`
-                      : syncSt?.state === "pending"
-                        ? `${syncSt.message}，点击开始同步`
-                        : "立即同步（WebDAV）"
+                        } 个文件凭本地信任指纹判为已传，但远端清单（${
+                          syncSt.remote_count ?? "?"
+                        } 个）尚未核实——点同步继续，每日自动校验兜底，或勾选「同步前全量校验远端」立即核实`
+                      : syncSt?.state === "synced"
+                        ? `与远端一致（远端清单 ${syncSt.remote_count ?? "?"} 个文件）`
+                        : syncSt?.state === "pending"
+                          ? `${syncSt.message}，点击开始同步`
+                          : "立即同步（WebDAV）"
             }
             className={`w-7 h-7 rounded-lg flex items-center justify-center border transition-colors ${
               !davReady
@@ -672,9 +679,11 @@ export default function App() {
                   ? "text-blue-500 border-blue-200 bg-white shadow-sm"
                   : syncSt?.state === "error"
                     ? "text-red-500 border-red-200 bg-white shadow-sm hover:text-red-600 hover:border-red-300"
-                    : syncSt?.state === "synced"
-                      ? "text-emerald-500 border-stone-200/80 bg-white shadow-sm hover:text-emerald-600 hover:border-emerald-300"
-                      : "text-stone-500 border-stone-200/80 bg-white shadow-sm hover:text-blue-600 hover:border-blue-300"
+                    : unverified
+                      ? "text-amber-500 border-amber-200 bg-white shadow-sm hover:text-amber-600 hover:border-amber-300"
+                      : syncSt?.state === "synced"
+                        ? "text-emerald-500 border-stone-200/80 bg-white shadow-sm hover:text-emerald-600 hover:border-emerald-300"
+                        : "text-stone-500 border-stone-200/80 bg-white shadow-sm hover:text-blue-600 hover:border-blue-300"
             }`}
           >
             {!davReady ? (
@@ -684,6 +693,9 @@ export default function App() {
               <IconRefreshCw className="w-4 h-4 animate-spin [animation-direction:reverse]" />
             ) : syncSt?.state === "error" ? (
               <IconCloudAlert className="w-4 h-4" />
+            ) : unverified ? (
+              /* v0.44.16：已传未核实 = 琥珀云（不是实心绿），与取消/未完成语义一致 */
+              <IconCloud className="w-4 h-4" />
             ) : syncSt?.state === "synced" ? (
               <IconCloudCheck className="w-4 h-4" />
             ) : (

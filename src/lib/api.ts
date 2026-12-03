@@ -586,6 +586,11 @@ export interface SyncDone {
   conflicts?: string[];
   errors?: string[];
   error?: string;
+  /** v0.44.17：本次待传中「此前标记已传却在远端缺失」的数量（>0 = 历史遗留异常） */
+  trusted_reuploaded?: number;
+  /** v0.44.17：每日自动校验补传达上限（100/次），剩余需手动继续 */
+  heal_capped?: boolean;
+  heal_remaining?: number;
 }
 
 export async function onSyncDone(cb: (d: SyncDone) => void): Promise<UnlistenFn> {

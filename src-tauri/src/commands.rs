@@ -1610,7 +1610,9 @@ pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Op
                 json!({ "phase": "限流等待", "done": done, "total": total, "path": msg }),
             );
         });
-        let outcome = qsync::run_sync(&root, &cfg, full_check, &cancel, &mut cb, Some(notice.clone())).map_err(|e| format!("{e:#}"));
+        // 手动同步不设补传上限；max_heal 只约束下面的每日自动校验
+        let outcome = qsync::run_sync(&root, &cfg, full_check, &cancel, &mut cb, Some(notice.clone()), None)
+            .map_err(|e| format!("{e:#}"));
         match outcome {
             Ok(mut r) => {
                 let mut auto_check = false;
@@ -1626,7 +1628,9 @@ pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Op
                         "sync-progress",
                         json!({ "phase": "自动校验远端", "done": 0, "total": 0, "path": "（每日自检，全量列举，请稍候）" }),
                     );
-                    match qsync::run_sync(&root, &cfg, true, &cancel, &mut cb, Some(notice)) {
+                    // v0.44.17：每日自动校验的补传上限 100——「标记已传却远端缺失」的
+                    // 病理场景（历史配置错误期上传等）不再静默重传上千个，超限报告由用户手动继续
+                    match qsync::run_sync(&root, &cfg, true, &cancel, &mut cb, Some(notice), Some(100)) {
                         Ok(r2) => {
                             r = r2;
                             auto_check = true;
@@ -1648,6 +1652,9 @@ pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Op
                     "unchanged": r.unchanged,
                     "conflicts": r.conflicts,
                     "errors": r.errors,
+                    "trusted_reuploaded": r.trusted_reuploaded,
+                    "heal_capped": r.heal_capped,
+                    "heal_remaining": r.heal_remaining,
                 }));
             }
             Err(e) => {
