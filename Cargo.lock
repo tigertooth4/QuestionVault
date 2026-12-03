@@ -903,16 +903,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filetime"
-version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
-dependencies = [
- "cfg-if",
- "libc",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2785,7 +2775,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "questionvault"
-version = "0.44.5"
+version = "0.44.15"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2889,13 +2879,12 @@ dependencies = [
 
 [[package]]
 name = "quizvault-core"
-version = "0.44.5"
+version = "0.44.15"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
  "dirs 6.0.0",
- "filetime",
  "git2",
  "httpdate",
  "image",
@@ -2909,7 +2898,6 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tempfile",
- "thiserror 2.0.21",
  "uuid",
  "walkdir",
 ]

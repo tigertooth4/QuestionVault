@@ -14,6 +14,7 @@ use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
 // ---------- vault 管理 ----------
@@ -1581,17 +1582,67 @@ pub fn sync_start_cmd(app: AppHandle, state: State<'_, AppState>, full_check: Op
     let cancel = state.sync_cancel.clone();
     cancel.store(false, Ordering::SeqCst);
     std::thread::spawn(move || {
+        // v0.44.14：同步一开始就播报「正在连接远端」——计划构建前（连远端/读清单/
+        // 限流退避）顶栏也有阶段提示，不再是一条无数字的静止进度条
+        let _ = app.emit(
+            "sync-progress",
+            json!({ "phase": "准备", "done": 0, "total": 0, "path": "正在连接远端…" }),
+        );
+        // v0.44.13：最近一次进度计数（done/total）共享给限流通知——
+        // 429 退避事件不再以 0/0 覆盖计数，顶栏持续显示「已完成/总数」
+        let last_counts: Arc<Mutex<(usize, usize)>> = Arc::new(Mutex::new((0, 0)));
         let mut cb = |phase: &str, done: usize, total: usize, path: &str| {
+            if let Ok(mut c) = last_counts.lock() {
+                *c = (done, total);
+            }
             let _ = app.emit(
                 "sync-progress",
                 json!({ "phase": phase, "done": done, "total": total, "path": path }),
             );
         };
-        let outcome = qsync::run_sync(&root, &cfg, full_check, &cancel, &mut cb).map_err(|e| format!("{e:#}"));
+        // v0.44.12：限流等待通知（429 退避时 UI 显示原因，而不是疑似卡死的静止计数）
+        let app_notice = app.clone();
+        let counts_for_notice = last_counts.clone();
+        let notice: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |msg| {
+            let (done, total) = counts_for_notice.lock().map(|c| *c).unwrap_or((0, 0));
+            let _ = app_notice.emit(
+                "sync-progress",
+                json!({ "phase": "限流等待", "done": done, "total": total, "path": msg }),
+            );
+        });
+        let outcome = qsync::run_sync(&root, &cfg, full_check, &cancel, &mut cb, Some(notice.clone())).map_err(|e| format!("{e:#}"));
         match outcome {
-            Ok(r) => {
+            Ok(mut r) => {
+                let mut auto_check = false;
+                // v0.44.10 自动收敛：零传输的快速完成（依赖 manifest/信任，对远端外力改动全盲）
+                // 后，每天最多一次后台全量校验（真实列举远端、禁用信任）——远端被删/被改
+                // 的文件由此自动进入传输计划。进度事件无缝衔接，顶栏继续转。
+                let quiet = r.uploaded == 0
+                    && r.downloaded == 0
+                    && r.conflicts.is_empty()
+                    && r.errors.is_empty();
+                if quiet && !full_check && qsync::should_auto_full_check(&root) {
+                    let _ = app.emit(
+                        "sync-progress",
+                        json!({ "phase": "自动校验远端", "done": 0, "total": 0, "path": "（每日自检，全量列举，请稍候）" }),
+                    );
+                    match qsync::run_sync(&root, &cfg, true, &cancel, &mut cb, Some(notice)) {
+                        Ok(r2) => {
+                            r = r2;
+                            auto_check = true;
+                        }
+                        Err(e2) => {
+                            let msg = format!("{e2:#}");
+                            let cancelled = msg.contains("已取消");
+                            let _ = app.emit("sync-done", json!({ "ok": false, "cancelled": cancelled, "auto_check": true, "error": msg }));
+                            running.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                    }
+                }
                 let _ = app.emit("sync-done", json!({
                     "ok": true,
+                    "auto_check": auto_check,
                     "uploaded": r.uploaded,
                     "downloaded": r.downloaded,
                     "unchanged": r.unchanged,
@@ -1615,13 +1666,13 @@ pub fn sync_cancel_cmd(state: State<'_, AppState>) {
 }
 
 /// 测试 WebDAV 连接（不保存配置、不改远端数据），返回 ok + 中文诊断信息。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_test_cmd(cfg: WebDavConfig) -> Result<qsync::DavTestResult, String> {
     Ok(qsync::test_connection(&cfg))
 }
 
 /// 轻量检查当前题库与远端的同步状态（打开题库时调用；1 次 GET 清单 + 本地遍历）。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_status_cmd(state: State<'_, AppState>) -> Result<qsync::SyncStatusResult, String> {
     let (root, cfg) = {
         let settings = state.settings.lock().map_err(|e| e.to_string())?;

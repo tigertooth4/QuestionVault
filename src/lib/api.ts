@@ -578,6 +578,8 @@ export async function onSyncProgress(cb: (p: SyncProgress) => void): Promise<Unl
 export interface SyncDone {
   ok: boolean;
   cancelled?: boolean;
+  /** v0.44.11：本结果包含每日自动全量校验（快速同步后的自检第二轮） */
+  auto_check?: boolean;
   uploaded?: number;
   downloaded?: number;
   unchanged?: number;
@@ -615,6 +617,9 @@ export interface SyncStatusResult {
   uploads: number;
   downloads: number;
   message: string;
+  /** v0.44.10 依据构成：远端清单文件总数 / 其中凭本地信任指纹判为已上传的数量 */
+  remote_count?: number;
+  trusted?: number;
 }
 
 export async function syncStatus(): Promise<SyncStatusResult> {

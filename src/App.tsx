@@ -139,11 +139,12 @@ export default function App() {
     return () => { unsub(); };
   }, [refreshDavReady]);
 
-  // 同步结束后复检状态：成功 → 重新比对（应变为一致）；失败 → 云叹号红色态
+  // 同步结束后复检状态：成功/取消 → 重新比对（取消后尤其重要——断点指纹已落盘，
+  // 复检能立刻显示"还剩 N 个待传"，而不是停留在无信息的"已取消"态）；失败 → 云叹号红色态
   useEffect(() => {
     if (!sync.last) return;
-    if (sync.last.ok) refreshSyncStatus();
-    else setSyncSt({ state: "error", uploads: 0, downloads: 0, message: sync.last.cancelled ? "上次同步已取消" : `上次同步失败：${sync.last.error ?? ""}` });
+    if (sync.last.ok || sync.last.cancelled) refreshSyncStatus();
+    else setSyncSt({ state: "error", uploads: 0, downloads: 0, message: `上次同步失败：${sync.last.error ?? ""}` });
   }, [sync.last, refreshSyncStatus]);
 
   /** 顶栏同步按钮：直接点开始同步（未配置时按钮呈不可用样式） */
@@ -604,7 +605,7 @@ export default function App() {
             <>
               <span
                 className="flex items-center gap-1.5"
-                title={sync.progress ? `${sync.progress.phase} ${sync.progress.done}/${sync.progress.total}` : "正在同步"}
+                title={sync.progress ? `${sync.progress.phase} ${sync.progress.done}/${sync.progress.total}${sync.progress.path ? `　${sync.progress.path}` : ""}` : "正在同步"}
               >
                 <span className="w-24 h-1.5 rounded bg-stone-200 overflow-hidden inline-block">
                   <span
@@ -617,9 +618,13 @@ export default function App() {
                     }}
                   />
                 </span>
-                {sync.progress && sync.progress.total > 0 && (
-                  <span className="text-[11px] text-stone-400 tabular-nums">
-                    {sync.progress.done}/{sync.progress.total}
+                {sync.progress && (
+                  <span className="text-[11px] text-stone-400 max-w-[300px] truncate">
+                    {sync.progress.phase}
+                    {sync.progress.total > 0 && (
+                      <span className="tabular-nums"> {sync.progress.done}/{sync.progress.total}</span>
+                    )}
+                    {sync.progress.path && <span className="text-stone-400/80">　{sync.progress.path}</span>}
                   </span>
                 )}
               </span>
@@ -632,6 +637,15 @@ export default function App() {
               </button>
             </>
           )}
+          {/* v0.44.15：有待同步内容时，按钮旁直接显示剩余数量（无需悬停） */}
+          {!sync.running && syncSt?.state === "pending" && (
+            <span
+              className="text-[11px] text-amber-600/90 tabular-nums"
+              title={`${syncSt.message}（断点续传：已同步过的不会重传）`}
+            >
+              待传 {syncSt.uploads + syncSt.downloads}
+            </span>
+          )}
           <button
             onClick={headerSyncStart}
             title={
@@ -642,7 +656,11 @@ export default function App() {
                   : syncSt?.state === "error"
                     ? syncSt.message
                     : syncSt?.state === "synced"
-                      ? `与远端一致（${syncSt.message}）`
+                      ? `与远端一致（远端清单 ${syncSt.remote_count ?? "?"} 个文件${
+                          syncSt.trusted
+                            ? `，其中 ${syncSt.trusted} 个凭本地信任指纹（每日自动校验兜底）`
+                            : ""
+                        }）`
                       : syncSt?.state === "pending"
                         ? `${syncSt.message}，点击开始同步`
                         : "立即同步（WebDAV）"
@@ -650,17 +668,20 @@ export default function App() {
             className={`w-7 h-7 rounded-lg flex items-center justify-center border transition-colors ${
               !davReady
                 ? "text-stone-300 border-stone-200/60 cursor-not-allowed"
-                : syncSt?.state === "error"
-                  ? "text-red-500 border-red-200 bg-white shadow-sm hover:text-red-600 hover:border-red-300"
-                  : syncSt?.state === "synced" && !sync.running
-                    ? "text-emerald-500 border-stone-200/80 bg-white shadow-sm hover:text-emerald-600 hover:border-emerald-300"
-                    : "text-stone-500 border-stone-200/80 bg-white shadow-sm hover:text-blue-600 hover:border-blue-300"
+                : sync.running
+                  ? "text-blue-500 border-blue-200 bg-white shadow-sm"
+                  : syncSt?.state === "error"
+                    ? "text-red-500 border-red-200 bg-white shadow-sm hover:text-red-600 hover:border-red-300"
+                    : syncSt?.state === "synced"
+                      ? "text-emerald-500 border-stone-200/80 bg-white shadow-sm hover:text-emerald-600 hover:border-emerald-300"
+                      : "text-stone-500 border-stone-200/80 bg-white shadow-sm hover:text-blue-600 hover:border-blue-300"
             }`}
           >
             {!davReady ? (
               <IconRefreshCwOff className="w-4 h-4" />
             ) : sync.running ? (
-              <IconRefreshCw className="w-4 h-4 animate-spin" />
+              /* 逆时针旋转：animate-spin 的 keyframes 不变，反转播放方向 */
+              <IconRefreshCw className="w-4 h-4 animate-spin [animation-direction:reverse]" />
             ) : syncSt?.state === "error" ? (
               <IconCloudAlert className="w-4 h-4" />
             ) : syncSt?.state === "synced" ? (

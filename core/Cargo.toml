@@ -10,7 +10,6 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
 anyhow.workspace = true
-thiserror.workspace = true
 chrono = "0.4"
 rusqlite = { version = "0.34", features = ["bundled"] }
 walkdir = "2"
@@ -25,7 +24,6 @@ instant-distance = "0.6.1"
 # v0.44.0 WebDAV 同步：PROPFIND 多状态 XML 解析 / HTTP 日期解析 / 下载后回写 mtime
 quick-xml = "0.37"
 httpdate = "1"
-filetime = "0.2"
 
 # git2（libgit2 为 C 库 + OpenSSL 依赖）在 iOS 上交叉编译代价高；
 # iPad 版 v1 不做版本历史，git 模块仅编译进非 iOS target。

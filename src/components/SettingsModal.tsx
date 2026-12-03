@@ -718,7 +718,7 @@ export default function SettingsModal({
               <div className="text-xs bg-stone-50 rounded p-2 space-y-1">
                 {sync.last.ok ? (
                   <p className="text-emerald-600">
-                    同步完成：上传 {sync.last.uploaded ?? 0} · 下载 {sync.last.downloaded ?? 0} · 无变化 {sync.last.unchanged ?? 0}
+                    同步完成{sync.last.auto_check ? "（含每日自动校验）" : ""}：上传 {sync.last.uploaded ?? 0} · 下载 {sync.last.downloaded ?? 0} · 无变化 {sync.last.unchanged ?? 0}
                   </p>
                 ) : (
                   <p className="text-red-600">{sync.last.cancelled ? "已取消" : `同步失败：${sync.last.error}`}</p>

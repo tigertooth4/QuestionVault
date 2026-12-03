@@ -1,7 +1,7 @@
 {
   "name": "questionvault",
   "private": true,
-  "version": "0.44.5",
+  "version": "0.44.15",
   "type": "module",
   "scripts": {
     "dev": "vite",

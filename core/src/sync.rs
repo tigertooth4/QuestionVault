@@ -7,18 +7,25 @@
 //! - 上次同步后**两端都改过** = 冲突：远端版本下载到 `.qb/conflicts/<时间戳>/`，
 //!   本地版本上传为 `<路径>.qvconflict-<时间戳>`，双份都保留；
 //! - `.qb/`（派生索引 + 锁 + 同步状态自身）与 `.git/`（可选）不参与同步；
-//! - 同步状态（路径 → 双端 mtime/size 指纹）存 `.qb/sync_state.json`，同步结束后整体重建。
+//! - 同步状态（路径 → 双端 mtime/size 指纹）存 `.qb/sync_state.json`；
+//! - v0.44.6 增量续传：只传差异文件；目录存在性同步内记忆（每文件 1 个 PUT，不再逐级 MKCOL）；
+//!   每成功一个文件即更新指纹（每 25 个节流落盘）+ 每 50 个回写远端清单，
+//!   中途失败/杀进程后下次同步自动续传；429/503 限流不限次耐心退避 + 全局自适应降速
+//!   （坚果云 600 请求/30 分钟，v0.44.12）+ 限流原因实时通知 UI；3 线程并行传输。
+//! - v0.44.7 续传精确化：取消前最终落盘指纹；build_plan 信任「已上传成功但清单未记」的
+//!   本地指纹（不重传），结束重建时补登进清单一次收敛——停在 N 重开即从总数-N 继续。
 //!
 //! 协议：PROPFIND（Depth: 1 逐目录遍历，先尝试 Depth: infinity 一次拿全）/ GET / PUT /
 //! MKCOL / DELETE（v1 未用）。认证：HTTP Basic（坚果云等服务商使用「应用密码」）。
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::model::WebDavConfig;
 
@@ -30,6 +37,11 @@ use crate::model::WebDavConfig;
 /// 记录「远端现在有哪些文件、各自的 mtime/size」。
 const MANIFEST_REL: &str = ".qv-sync/manifest.json";
 const MANIFEST_NAME: &str = "manifest.json";
+
+/// 断点续传落盘批次：本地指纹每 25 个文件节流落盘一次（磁盘廉价）。
+const STATE_BATCH: usize = 25;
+/// 远端清单每 50 个文件回写一次（每次 1 个 PUT；批次越小续传粒度越细）。
+const MANIFEST_BATCH: usize = 50;
 
 /// 远端清单。两端都用本应用内置引擎同步时，远端只可能被引擎改写，
 /// 因此读清单即可知道远端现状，不必每次全量 PROPFIND 逐目录遍历
@@ -72,6 +84,9 @@ pub struct SyncState {
     pub remote_root: String,
     #[serde(default)]
     pub entries: BTreeMap<String, SyncEntry>,
+    /// 上次全量校验（full_check 真实列举远端）完成时间；v0.44.10 自动收敛的判据。
+    #[serde(default)]
+    pub last_full_check: i64,
 }
 
 /// 同步结果报告（sync-done 事件的载荷）。
@@ -96,10 +111,19 @@ pub struct SyncPlan {
     pub downloads: Vec<String>,
     pub conflicts: Vec<String>,
     pub unchanged: usize,
+    /// 凭本地信任指纹判为"已上传"的文件数（v0.44.10 透明度：sync_status 据此提示依据构成）。
+    /// 注意：full_check（真实列举远端）必须禁用信任——否则远端被删的文件会被信任掩盖、永远补不回来。
+    pub trusted: usize,
 }
 
-/// 计算同步计划。local/remote 均为 rel → meta 的列表（不要求有序）。
+/// 计算同步计划（信任续传指纹）。local/remote 均为 rel → meta 的列表（不要求有序）。
 pub fn build_plan(local: &[FileMeta], remote: &[FileMeta], state: &SyncState) -> SyncPlan {
+    build_plan_with(local, remote, state, true)
+}
+
+/// build_plan 的信任开关版：trust=false（全量校验）时「清单没有但指纹说传过」
+/// 一律按待上传处理，远端删除由此真正得到修复。
+pub fn build_plan_with(local: &[FileMeta], remote: &[FileMeta], state: &SyncState, trust: bool) -> SyncPlan {
     let l: BTreeMap<&str, &FileMeta> = local.iter().map(|m| (m.rel.as_str(), m)).collect();
     let r: BTreeMap<&str, &FileMeta> = remote.iter().map(|m| (m.rel.as_str(), m)).collect();
     let mut plan = SyncPlan::default();
@@ -110,7 +134,23 @@ pub fn build_plan(local: &[FileMeta], remote: &[FileMeta], state: &SyncState) ->
 
     for rel in rels {
         match (l.get(rel), r.get(rel)) {
-            (Some(_), None) => plan.uploads.push(rel.into()),
+            (Some(a), None) => match state.entries.get(rel) {
+                // 续传信任：上次同步中该文件已 PUT 成功（上传口径指纹 = 本地元数据），
+                // 本地又未再改动，只是远端清单因中途失败还没记到它——视为不变，
+                // 结束重建时把它补登进清单后彻底收敛（见 run_sync 第 5 步）。
+                // trust=false（全量校验）时本分支不生效：远端被删的文件必须重新上传。
+                Some(e)
+                    if trust
+                        && e.local_mtime == a.mtime
+                        && e.local_size == a.size
+                        && e.remote_mtime == a.mtime
+                        && e.remote_size == a.size =>
+                {
+                    plan.unchanged += 1;
+                    plan.trusted += 1;
+                }
+                _ => plan.uploads.push(rel.into()),
+            },
             (None, Some(_)) => plan.downloads.push(rel.into()),
             (Some(a), Some(b)) => match state.entries.get(rel) {
                 // 无记录（首次同步/换服务器/状态丢失）：mtime 新者胜，同刻同大小视为相同
@@ -192,6 +232,17 @@ pub struct DavClient {
     http: reqwest::blocking::Client,
     base: String,
     auth: String,
+    /// v0.44.12 自适应限速（应对坚果云 600 请求/30 分钟）：
+    /// 撞过 429 后进入限速模式的最小请求间隔（秒，0 = 全速）。
+    /// 每次 429 翻倍（3s→6s→12s→封顶 30s），连续成功 30 次减半直至恢复全速。
+    pace_secs: AtomicU64,
+    /// 最近一次请求发出时刻（限速闸门用）
+    last_req: Mutex<Instant>,
+    /// 连续成功请求数（限速衰减用）
+    streak: AtomicU64,
+    /// 429 退避通知回调（UI 显示"限流等待"而不是疑似卡死；10s 节流）
+    notice: Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>,
+    last_notice: Mutex<Instant>,
 }
 
 /// 把路径按段做 percent-encode（'/' 保留为分隔符；其余非 ASCII 与保留字符一律 %XX）。
@@ -303,6 +354,11 @@ fn norm_remote_dir_for(dir: &str, server_url: &str) -> String {
 
 impl DavClient {
     pub fn new(cfg: &WebDavConfig) -> Result<Self> {
+        Self::new_with_timeout(cfg, 60)
+    }
+
+    /// timeout_secs：状态检查/测试连接用短超时（10~15s），同步传输用 60s（大文件）。
+    pub fn new_with_timeout(cfg: &WebDavConfig, timeout_secs: u64) -> Result<Self> {
         let base = cfg.server_url.trim().trim_end_matches('/').to_string();
         if !base.starts_with("https://") && !base.starts_with("http://") {
             bail!("服务器地址须以 http:// 或 https:// 开头");
@@ -315,10 +371,90 @@ impl DavClient {
             format!("{}:{}", cfg.username.trim(), cfg.password),
         );
         let http = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
+            .timeout(Duration::from_secs(timeout_secs))
             .build()
             .context("创建 HTTP 客户端失败")?;
-        Ok(Self { http, base, auth: format!("Basic {cred}") })
+        Ok(Self {
+            http,
+            base,
+            auth: format!("Basic {cred}"),
+            pace_secs: AtomicU64::new(0),
+            last_req: Mutex::new(Instant::now() - Duration::from_secs(60)),
+            streak: AtomicU64::new(0),
+            notice: Mutex::new(None),
+            last_notice: Mutex::new(Instant::now() - Duration::from_secs(60)),
+        })
+    }
+
+    /// 挂接限流通知回调（v0.44.12）：429 退避时向 UI 播报原因与等待时长。
+    pub fn set_notice(&self, n: Arc<dyn Fn(String) + Send + Sync>) {
+        if let Ok(mut slot) = self.notice.lock() {
+            *slot = Some(n);
+        }
+    }
+
+    /// 限速闸门：限速模式下保证相邻请求间隔 ≥ pace（分片睡眠，可取消）。
+    fn throttle(&self, cancel: &AtomicBool) -> Result<()> {
+        let pace = Duration::from_secs(self.pace_secs.load(Ordering::Relaxed));
+        if pace.is_zero() {
+            return Ok(());
+        }
+        let wait = match self.last_req.lock() {
+            Ok(l) => pace.saturating_sub(l.elapsed()),
+            Err(_) => Duration::ZERO,
+        };
+        let mut remaining = wait;
+        while !remaining.is_zero() {
+            if cancel.load(Ordering::SeqCst) {
+                bail!("已取消");
+            }
+            let slice = remaining.min(Duration::from_millis(500));
+            std::thread::sleep(slice);
+            remaining -= slice;
+        }
+        Ok(())
+    }
+
+    /// 撞 429：限速翻倍（3s 起步，封顶 30s）并打断成功计数。
+    fn bump_pace(&self) {
+        let cur = self.pace_secs.load(Ordering::Relaxed);
+        let next = if cur == 0 { 3 } else { (cur * 2).min(30) };
+        self.pace_secs.store(next, Ordering::Relaxed);
+        self.streak.store(0, Ordering::Relaxed);
+    }
+
+    /// 请求成功：连续 30 次成功后限速减半，低于 1s 时恢复全速。
+    fn decay_pace(&self) {
+        let s = self.streak.fetch_add(1, Ordering::Relaxed) + 1;
+        if s >= 30 {
+            self.streak.store(0, Ordering::Relaxed);
+            let cur = self.pace_secs.load(Ordering::Relaxed);
+            if cur > 0 {
+                self.pace_secs.store(cur / 2, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// 限流通知（10s 节流，避免 3 个 worker 刷屏）。
+    fn notify_throttled(&self, msg: String) {
+        {
+            let mut ok = true;
+            if let Ok(mut last) = self.last_notice.lock() {
+                if last.elapsed() < Duration::from_secs(10) {
+                    ok = false;
+                } else {
+                    *last = Instant::now();
+                }
+            }
+            if !ok {
+                return;
+            }
+        }
+        if let Ok(n) = self.notice.lock() {
+            if let Some(f) = n.as_ref() {
+                f(msg);
+            }
+        }
     }
 
     fn url(&self, remote_path: &str) -> String {
@@ -469,17 +605,18 @@ impl DavClient {
     }
 
     /// GET 下载并回写本地 mtime（下次比对才不至于被当成本地新改动回传）。
-    pub fn download(&self, remote_path: &str, local_path: &Path, mtime_secs: i64) -> Result<()> {
-        let resp = self
-            .http
-            .execute(
+    pub fn download(&self, remote_path: &str, local_path: &Path, mtime_secs: i64, cancel: &AtomicBool) -> Result<()> {
+        let resp = self.send_with_retry(
+            &|| {
                 self.http
                     .get(self.url(remote_path))
                     .header("Authorization", &self.auth)
                     .build()
-                    .context("构造 GET 请求失败")?,
-            )
-            .with_context(|| format!("下载失败：{remote_path}（网络错误）"))?;
+                    .expect("构造 GET 请求失败")
+            },
+            &format!("下载：{remote_path}"),
+            cancel,
+        )?;
         let status = resp.status();
         if !status.is_success() {
             bail!("下载 {remote_path} 返回 {status}");
@@ -489,26 +626,56 @@ impl DavClient {
             fs::create_dir_all(parent).with_context(|| format!("创建目录失败：{}", parent.display()))?;
         }
         fs::write(local_path, &bytes).with_context(|| format!("写入文件失败：{}", local_path.display()))?;
-        let ft = filetime::FileTime::from_unix_time(mtime_secs, 0);
-        let _ = filetime::set_file_mtime(local_path, ft); // 回写失败不阻断
+        // v0.44.11：filetime 弃用，换 std::fs::set_times（Rust 1.75+）
+        let t = UNIX_EPOCH + Duration::from_secs(mtime_secs.max(0) as u64);
+        let _ = fs::set_times(local_path, fs::FileTimes::new().set_modified(t)); // 回写失败不阻断
         Ok(())
     }
 
-    /// PUT 上传（自动补全远端父目录）。
-    pub fn upload(&self, local_path: &Path, remote_path: &str) -> Result<()> {
+    /// 确保远端文件的父目录链存在，只补真正缺失的层级。
+    /// ensured = 本次同步已确认存在的远端目录集合（由远端清单预填，随 MKCOL 增长）：
+    /// 已确认的目录零请求，只有全新目录才每级一次 MKCOL——这是「每文件 1 个 PUT」的关键。
+    pub fn ensure_parent_dirs(
+        &self,
+        remote_file: &str,
+        ensured: &Mutex<HashSet<String>>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let Some((parent, _)) = remote_file.rsplit_once('/') else { return Ok(()) };
+        if parent.is_empty() {
+            return Ok(());
+        }
+        let chain = {
+            let set = ensured.lock().map_err(|_| anyhow::anyhow!("目录记忆锁中毒"))?;
+            missing_dir_chain(parent, &set)
+        };
+        for d in chain {
+            if cancel.load(Ordering::SeqCst) {
+                bail!("已取消");
+            }
+            self.mkcol_one(&d, cancel)?;
+            if let Ok(mut set) = ensured.lock() {
+                set.insert(d);
+            }
+        }
+        Ok(())
+    }
+
+    /// PUT 上传（父目录须先经 ensure_parent_dirs 确保）。
+    pub fn upload(&self, local_path: &Path, remote_path: &str, cancel: &AtomicBool) -> Result<()> {
         let bytes = fs::read(local_path).with_context(|| format!("读取文件失败：{}", local_path.display()))?;
-        self.mkcol_all(remote_path.rsplit_once('/').map(|(d, _)| d).unwrap_or(""))?;
-        let resp = self
-            .http
-            .execute(
+        let resp = self.send_with_retry(
+            &|| {
                 self.http
                     .request(Self::dav_method("PUT"), self.url(remote_path))
                     .header("Authorization", &self.auth)
-                    .body(bytes)
+                    .body(bytes.clone())
                     .build()
-                    .context("构造 PUT 请求失败")?,
-            )
-            .with_context(|| format!("上传失败：{remote_path}（网络错误）"))?;
+                    .expect("构造 PUT 请求失败")
+            },
+            &format!("上传：{remote_path}"),
+            cancel,
+        )?;
         let status = resp.status();
         if !(status.is_success() || status == reqwest::StatusCode::NO_CONTENT) {
             let t = resp.text().unwrap_or_default();
@@ -517,8 +684,104 @@ impl DavClient {
         Ok(())
     }
 
+    /// 执行一次请求；429/503 限流**不限次**耐心退避（v0.44.12：45s 起步、每次 +45s、封顶
+    /// 300s，尊重 Retry-After；429 永不记为文件错误——配额窗口滑过后自愈），同时全局
+    /// 自适应降速（见 bump_pace），并把等待原因通知 UI。网络抖动按 5s/10s 重试（最多 3 次）。
+    /// build 每次调用重建请求（重试语义）。
+    fn send_with_retry<F>(
+        &self,
+        build: &F,
+        what: &str,
+        cancel: &AtomicBool,
+    ) -> Result<reqwest::blocking::Response>
+    where
+        F: Fn() -> reqwest::blocking::Request,
+    {
+        let mut paused = 0u32; // 限流退避次数
+        let mut net_fail = 0u32; // 网络错误次数
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                bail!("已取消");
+            }
+            self.throttle(cancel)?;
+            if let Ok(mut l) = self.last_req.lock() {
+                *l = Instant::now();
+            }
+            match self.http.execute(build()) {
+                Ok(resp) => {
+                    let s = resp.status();
+                    if s == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || s == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                    {
+                        paused += 1;
+                        self.bump_pace();
+                        let ra = resp
+                            .headers()
+                            .get(reqwest::header::RETRY_AFTER)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.parse::<u64>().ok());
+                        let secs = ra.unwrap_or((45 * paused as u64).min(300)).clamp(5, 1800);
+                        self.notify_throttled(format!(
+                            "坚果云限流（HTTP {s}，免费版约 600 请求/30 分钟），{secs} 秒后自动重试；已自动降速，耐心等待即可"
+                        ));
+                        // 分片睡眠（500ms 一片）：既响应取消，也不阻塞线程级取消标记
+                        for _ in 0..secs * 2 {
+                            if cancel.load(Ordering::SeqCst) {
+                                bail!("已取消");
+                            }
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                        continue;
+                    }
+                    if s.is_success() {
+                        self.decay_pace();
+                    }
+                    return Ok(resp);
+                }
+                Err(e) => {
+                    net_fail += 1;
+                    if net_fail >= 3 {
+                        return Err(e).with_context(|| format!("{what}（网络错误，已重试 2 次）"));
+                    }
+                    for _ in 0..(5 * net_fail) * 2 {
+                        if cancel.load(Ordering::SeqCst) {
+                            bail!("已取消");
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 单级 MKCOL（已存在返回 405/409 视为成功）。
+    fn mkcol_one(&self, dir: &str, cancel: &AtomicBool) -> Result<()> {
+        let resp = self.send_with_retry(
+            &|| {
+                self.http
+                    .request(Self::dav_method("MKCOL"), self.url(dir))
+                    .header("Authorization", &self.auth)
+                    .build()
+                    .expect("构造 MKCOL 请求失败")
+            },
+            &format!("创建远端目录：{dir}"),
+            cancel,
+        )?;
+        let status = resp.status();
+        // 405 = 目录已存在；409 AncestorsNotFound = 坚果云对创建失败/祖先缺失的方言，
+        // 这里容忍（后续 PUT/PROPFIND 会暴露真实问题），其余状态才报错
+        if !(status.is_success()
+            || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+            || status == reqwest::StatusCode::CONFLICT)
+        {
+            let t = resp.text().unwrap_or_default();
+            bail!("创建远端目录 {dir} 返回 {status}{}：{}", status_hint(status), t.chars().take(200).collect::<String>());
+        }
+        Ok(())
+    }
+
     /// 逐级 MKCOL 确保远端目录存在（已存在返回 405，忽略）。
-    fn mkcol_all(&self, remote_dir: &str) -> Result<()> {
+    fn mkcol_all(&self, remote_dir: &str, cancel: &AtomicBool) -> Result<()> {
         if remote_dir.is_empty() {
             return Ok(());
         }
@@ -527,44 +790,26 @@ impl DavClient {
         for p in parts {
             cur.push('/');
             cur.push_str(p);
-            let resp = self
-                .http
-                .execute(
-                    self.http
-                        .request(Self::dav_method("MKCOL"), self.url(&cur))
-                        .header("Authorization", &self.auth)
-                        .build()
-                        .context("构造 MKCOL 请求失败")?,
-                )
-                .with_context(|| format!("创建远端目录失败：{cur}（网络错误）"))?;
-            let status = resp.status();
-            // 405 = 目录已存在；409 AncestorsNotFound = 坚果云对创建失败/祖先缺失的方言，
-            // 这里容忍（后续 PUT/PROPFIND 会暴露真实问题），其余状态才报错
-            if !(status.is_success()
-                || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
-                || status == reqwest::StatusCode::CONFLICT)
-            {
-                let t = resp.text().unwrap_or_default();
-                bail!("创建远端目录 {cur} 返回 {status}{}：{}", status_hint(status), t.chars().take(200).collect::<String>());
-            }
+            self.mkcol_one(&cur, cancel)?;
         }
         Ok(())
     }
 
     /// 读取远端清单。404/410 → None（清单不存在）；内容损坏也按 None 处理
     /// （调用方会退化为全量列举并回写新清单，自愈）。
-    pub fn get_manifest(&self, remote_root: &str) -> Result<Option<RemoteManifest>> {
+    pub fn get_manifest(&self, remote_root: &str, cancel: &AtomicBool) -> Result<Option<RemoteManifest>> {
         let path = format!("{remote_root}/{MANIFEST_REL}");
-        let resp = self
-            .http
-            .execute(
+        let resp = self.send_with_retry(
+            &|| {
                 self.http
                     .get(self.url(&path))
                     .header("Authorization", &self.auth)
                     .build()
-                    .context("构造 GET 请求失败")?,
-            )
-            .with_context(|| format!("读取远端清单失败（{path}，网络错误）"))?;
+                    .expect("构造 GET 请求失败")
+            },
+            &format!("读取远端清单：{path}"),
+            cancel,
+        )?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
             return Ok(None);
@@ -577,9 +822,9 @@ impl DavClient {
     }
 
     /// 回写远端清单（上传 `.qv-sync/manifest.json`）。
-    pub fn put_manifest(&self, remote_root: &str, files: &[FileMeta]) -> Result<()> {
+    pub fn put_manifest(&self, remote_root: &str, files: &[FileMeta], cancel: &AtomicBool) -> Result<()> {
         let dir = format!("{remote_root}/.qv-sync");
-        self.mkcol_all(&dir)?;
+        self.mkcol_all(&dir, cancel)?;
         let manifest = RemoteManifest {
             version: 1,
             written_at: chrono::Utc::now().timestamp(),
@@ -587,23 +832,37 @@ impl DavClient {
         };
         let json = serde_json::to_string(&manifest).context("序列化远端清单失败")?;
         let path = format!("{dir}/{MANIFEST_NAME}");
-        let resp = self
-            .http
-            .execute(
+        let resp = self.send_with_retry(
+            &|| {
                 self.http
                     .request(Self::dav_method("PUT"), self.url(&path))
                     .header("Authorization", &self.auth)
-                    .body(json)
+                    .body(json.clone())
                     .build()
-                    .context("构造 PUT 请求失败")?,
-            )
-            .with_context(|| format!("回写远端清单失败（{path}，网络错误）"))?;
+                    .expect("构造 PUT 请求失败")
+            },
+            &format!("回写远端清单：{path}"),
+            cancel,
+        )?;
         let status = resp.status();
         if !(status.is_success() || status == reqwest::StatusCode::NO_CONTENT) {
             bail!("回写远端清单返回 {status}{}", status_hint(status));
         }
         Ok(())
     }
+}
+
+/// 从 dir 向上到远端根，收集 ensured 中缺失的目录，返回**创建顺序**（先父后子）。
+/// 遇到已确认的祖先即停。纯函数，便于单测。
+fn missing_dir_chain(dir: &str, ensured: &HashSet<String>) -> Vec<String> {
+    let mut chain: Vec<String> = Vec::new();
+    let mut cur = dir.trim_end_matches('/');
+    while !cur.is_empty() && !ensured.contains(cur) {
+        chain.push(cur.to_string());
+        cur = cur.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    }
+    chain.reverse();
+    chain
 }
 
 /// 常见状态码的中文提示尾巴（拼在「返回 401」后面）。
@@ -777,7 +1036,8 @@ fn save_state(vault_root: &Path, state: &SyncState) -> Result<()> {
 /// 测试 WebDAV 连接：先探测服务器地址本身（网络/认证/WebDAV 支持），
 /// 再探测远程目录是否存在。不修改任何数据。
 pub fn test_connection(cfg: &WebDavConfig) -> DavTestResult {
-    let client = match DavClient::new(cfg) {
+    // 短超时：测试连接只探测状态码，15s 足够；同步传输才用 60s
+    let client = match DavClient::new_with_timeout(cfg, 15) {
         Ok(c) => c,
         Err(e) => return DavTestResult { ok: false, message: format!("配置无效：{e:#}") },
     };
@@ -856,11 +1116,24 @@ pub struct SyncStatusResult {
     pub uploads: usize,
     pub downloads: usize,
     pub message: String,
+    /// 依据构成（v0.44.10 透明度）：远端清单文件总数
+    #[serde(default)]
+    pub remote_count: usize,
+    /// 其中凭本地信任指纹判为"已上传"的数量（>0 时悬停提示显示，建议依赖每日自动校验兜底）
+    #[serde(default)]
+    pub trusted: usize,
 }
 
 impl SyncStatusResult {
     fn msg(state: SyncStatus, message: impl Into<String>) -> Self {
-        SyncStatusResult { state, uploads: 0, downloads: 0, message: message.into() }
+        SyncStatusResult {
+            state,
+            uploads: 0,
+            downloads: 0,
+            message: message.into(),
+            remote_count: 0,
+            trusted: 0,
+        }
     }
 }
 
@@ -871,7 +1144,9 @@ pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
     if cfg.server_url.trim().is_empty() || cfg.username.trim().is_empty() || cfg.password.trim().is_empty() {
         return SyncStatusResult::msg(SyncStatus::Unconfigured, "尚未配置 WebDAV（设置 → 同步）");
     }
-    let client = match DavClient::new(cfg) {
+    // 短超时：状态检查只读清单，10s 内必须有结果——拿不到就按 Error 显示，
+    // 绝不让打开题库被网络拖住（调用方已不在主线程，但 UI 也在等这个状态）。
+    let client = match DavClient::new_with_timeout(cfg, 10) {
         Ok(c) => c,
         Err(e) => return SyncStatusResult::msg(SyncStatus::Error, format!("配置无效：{e:#}")),
     };
@@ -881,7 +1156,7 @@ pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
         Ok(l) => l,
         Err(e) => return SyncStatusResult::msg(SyncStatus::Error, format!("读取本地题库失败：{e:#}")),
     };
-    let mut remote_files: Vec<FileMeta> = match client.get_manifest(&remote_root) {
+    let mut remote_files: Vec<FileMeta> = match client.get_manifest(&remote_root, &AtomicBool::new(false)) {
         Ok(Some(m)) => m.files.into_values().collect(),
         // 清单缺失 = 远端从未同步过或清单被清：不扫远端，按待同步处理
         Ok(None) => Vec::new(),
@@ -893,7 +1168,11 @@ pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
             && (sync_git || (f.rel != ".git" && !f.rel.starts_with(".git/")))
             && !f.rel.starts_with(".qv-sync/")
     });
-    let state = load_state(vault_root);
+    let mut state = load_state(vault_root);
+    // 远端根变化（换远程目录/换库后指纹曾整体作废）时，旧指纹不可用于信任判定
+    if state.remote_root != remote_root {
+        state.entries.clear();
+    }
     let plan = build_plan(&local, &remote_files, &state);
     if plan.uploads.is_empty() && plan.downloads.is_empty() && plan.conflicts.is_empty() {
         SyncStatusResult {
@@ -905,6 +1184,8 @@ pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
             } else {
                 "与远端一致".into()
             },
+            remote_count: remote_files.len(),
+            trusted: plan.trusted,
         }
     } else {
         SyncStatusResult {
@@ -912,8 +1193,17 @@ pub fn sync_status(vault_root: &Path, cfg: &WebDavConfig) -> SyncStatusResult {
             uploads: plan.uploads.len(),
             downloads: plan.downloads.len(),
             message: format!("待上传 {} 个、待下载 {} 个文件", plan.uploads.len(), plan.downloads.len()),
+            remote_count: remote_files.len(),
+            trusted: plan.trusted,
         }
     }
+}
+
+/// 自动收敛判据（v0.44.10）：上次全量校验距今 ≥24h，或从未校验过 → 该做一次了。
+pub fn should_auto_full_check(vault_root: &Path) -> bool {
+    const DAY_SECS: i64 = 24 * 3600;
+    let ts = load_state(vault_root).last_full_check;
+    ts == 0 || chrono::Utc::now().timestamp() - ts >= DAY_SECS
 }
 
 /// 执行一次完整同步（后台线程里跑；cancel 置位时在文件粒度中断）。
@@ -924,28 +1214,32 @@ pub fn run_sync(
     cfg: &WebDavConfig,
     full_check: bool,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&str, usize, usize, &str),
+    progress: &mut (dyn FnMut(&str, usize, usize, &str) + Send),
+    notice: Option<Arc<dyn Fn(String) + Send + Sync>>,
 ) -> Result<SyncReport> {
     let client = DavClient::new(cfg)?;
+    if let Some(n) = notice {
+        client.set_notice(n);
+    }
     // v0.44.5 每库一个远端子文件夹：远程目录/<vault 文件夹名>
     let remote_root = vault_remote_root(cfg, vault_root);
     let sync_git = cfg.sync_git_dir.unwrap_or(false);
 
     // 0. 确保远端根目录存在（幂等；坚果云对已存在目录返回 405/409，忽略）
-    client.mkcol_all(&remote_root)?;
+    client.mkcol_all(&remote_root, cancel)?;
 
     // 1. 远端视图：默认读清单（1 次 GET）；清单缺失/损坏或要求全量校验时退化为
     //    全量 PROPFIND 遍历并把结果回写为清单（一次性成本）。
     let scan_remote = |cancel: &AtomicBool, progress: &mut dyn FnMut(&str, usize, usize, &str)| -> Result<Vec<FileMeta>> {
         let files = client.list_all(&remote_root, cancel, &mut |ph, done, total| progress(ph, done, total, ""))?;
-        client.put_manifest(&remote_root, &files)?;
+        client.put_manifest(&remote_root, &files, cancel)?;
         Ok(files)
     };
     let mut remote_files: Vec<FileMeta> = if full_check {
         progress("扫描远端", 0, 0, "（全量校验，请求量大，请耐心）");
         scan_remote(cancel, progress)?
     } else {
-        match client.get_manifest(&remote_root)? {
+        match client.get_manifest(&remote_root, cancel)? {
             Some(m) => m.files.into_values().collect(),
             None => scan_remote(cancel, progress)?,
         }
@@ -971,92 +1265,327 @@ pub fn run_sync(
         state.entries.clear();
         state.remote_root = remote_root.clone();
     }
-    let plan = build_plan(&local_files, &remote_files, &state);
+    // full_check（真实列举远端）时禁用续传信任：远端被外力删除的文件必须重新上传，
+    // 否则信任分支会把它们判成"已传"而永远补不回来（v0.44.10 自动校验的修复力所在）。
+    let plan = build_plan_with(&local_files, &remote_files, &state, !full_check);
     let total = plan.uploads.len() + plan.downloads.len() + plan.conflicts.len();
-    let mut report = SyncReport { unchanged: plan.unchanged, ..Default::default() };
-    progress("同步", 0, total, "");
+    let report = SyncReport { unchanged: plan.unchanged, ..Default::default() };
+    // v0.44.11 透明度：全量校验先播报真实对比数字，再开始传输——
+    // 「只传真正不同的部分」由此可眼见（远端实际 N 个，待传输 M 个）。
+    if full_check {
+        progress(
+            "全量校验",
+            0,
+            total,
+            &format!("远端实际 {} 个文件，与本地比对后待传输 {} 个", remote_files.len(), total),
+        );
+    } else {
+        progress("同步", 0, total, "");
+    }
 
-    // 4. 执行（单文件失败不中断）
-    let mut done = 0usize;
+    // 4. 执行：3 个并行 worker，单文件失败不中断。
+    //    v0.44.6 增量续传：每成功一个文件立即把指纹写进 view/entries——
+    //    本地指纹每 25 个文件节流落盘、远端清单每 200 个文件回写一次；
+    //    中途失败/杀进程后，下次同步凭这些断点记录跳过已完成文件。
+    #[derive(Clone, Copy)]
+    enum OpKind {
+        Up,
+        Down,
+        Conflict,
+    }
+    let mut ops: Vec<(OpKind, String)> = Vec::with_capacity(total);
+    ops.extend(plan.uploads.iter().map(|r| (OpKind::Up, r.clone())));
+    ops.extend(plan.downloads.iter().map(|r| (OpKind::Down, r.clone())));
+    ops.extend(plan.conflicts.iter().map(|r| (OpKind::Conflict, r.clone())));
+
+    let local_map: BTreeMap<String, FileMeta> =
+        local_files.iter().cloned().map(|m| (m.rel.clone(), m)).collect();
+    let remote_map: BTreeMap<String, FileMeta> =
+        remote_files.iter().cloned().map(|m| (m.rel.clone(), m)).collect();
+
+    // 远端「已确认存在」的目录：远端根 + 远端清单里所有文件的父目录链。
+    // 上传时据此跳过已存在目录的 MKCOL（万题库从每文件 6-7 请求降到 1 请求）。
+    let mut ensured_seed: HashSet<String> = HashSet::new();
+    ensured_seed.insert(remote_root.clone());
+    for m in &remote_files {
+        let mut p = m.rel.as_str();
+        while let Some((d, _)) = p.rsplit_once('/') {
+            ensured_seed.insert(format!("{remote_root}/{d}"));
+            p = d;
+        }
+    }
+
     let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    // rel → 远端绝对路径（remote_root 已规范化为 "/xxx" 或空）
-    let remote_of = |rel: &str| format!("{}/{}", remote_root, rel);
 
-    for rel in &plan.uploads {
-        if cancel.load(Ordering::SeqCst) {
-            bail!("已取消");
-        }
-        let local = vault_root.join(rel);
-        match client.upload(&local, &remote_of(rel)) {
-            Ok(()) => {
-                report.uploaded += 1;
-                progress("上传", done + 1, total, rel);
-            }
-            Err(e) => report.errors.push(format!("{rel}：{e:#}")),
-        }
-        done += 1;
+    struct Shared<'a> {
+        client: &'a DavClient,
+        vault_root: &'a Path,
+        remote_root: &'a str,
+        cancel: &'a AtomicBool,
+        ts: &'a str,
+        total: usize,
+        ensured: Mutex<HashSet<String>>,
+        view: Mutex<BTreeMap<String, FileMeta>>,
+        entries: Mutex<BTreeMap<String, SyncEntry>>,
+        local_map: &'a BTreeMap<String, FileMeta>,
+        remote_map: &'a BTreeMap<String, FileMeta>,
+        report: Mutex<SyncReport>,
+        done: AtomicUsize,
+        last_full_check: i64,
+        state_dirty: Mutex<usize>,
+        manifest_dirty: Mutex<usize>,
+        progress: Mutex<&'a mut (dyn FnMut(&str, usize, usize, &str) + Send)>,
     }
 
-    for rel in &plan.downloads {
-        if cancel.load(Ordering::SeqCst) {
-            bail!("已取消");
-        }
-        let entry = remote_files.iter().find(|m| m.rel == *rel);
-        let mtime = entry.map(|m| m.mtime).unwrap_or(0);
-        let local = vault_root.join(rel);
-        match client.download(&remote_of(rel), &local, mtime) {
-            Ok(()) => {
-                report.downloaded += 1;
-                progress("下载", done + 1, total, rel);
-            }
-            Err(e) => report.errors.push(format!("{rel}：{e:#}")),
-        }
-        done += 1;
-    }
-
-    for rel in &plan.conflicts {
-        if cancel.load(Ordering::SeqCst) {
-            bail!("已取消");
-        }
-        // 双份保留：本地版本上传为 <rel>.qvconflict-<ts>；远端版本下载到 .qb/conflicts/<ts>/<rel>
-        let local = vault_root.join(rel);
-        let remote = remote_of(rel);
-        let mut ok = true;
-        if let Err(e) = client.upload(&local, &format!("{remote}.qvconflict-{ts}")) {
-            report.errors.push(format!("{rel} 冲突备份上传失败：{e:#}"));
-            ok = false;
-        }
-        let mtime = remote_files.iter().find(|m| m.rel == *rel).map(|m| m.mtime).unwrap_or(0);
-        let copy_rel = format!("conflicts/{ts}/{rel}");
-        match client.download(&remote, &vault_root.join(".qb").join(&copy_rel), mtime) {
-            Ok(()) => {}
-            Err(e) => {
-                report.errors.push(format!("{rel} 冲突副本下载失败：{e:#}"));
-                ok = false;
+    impl<'a> Shared<'a> {
+        fn emit(&self, phase: &str, done: usize, path: &str) {
+            if let Ok(mut cb) = self.progress.lock() {
+                cb(phase, done, self.total, path);
             }
         }
-        if ok {
-            report.conflicts.push(rel.clone());
+        fn record_error(&self, msg: String) {
+            if let Ok(mut r) = self.report.lock() {
+                r.errors.push(msg);
+            }
         }
-        done += 1;
-        progress("冲突处理", done, total, rel);
+        /// 完成计数 + 进度 + 断点节流落盘（本地指纹 25 / 远端清单 200）。
+        fn note_done(&self, phase: &str, rel: &str) {
+            let d = self.done.fetch_add(1, Ordering::SeqCst) + 1;
+            self.emit(phase, d, rel);
+
+            let mut save_local = false;
+            if let Ok(mut c) = self.state_dirty.lock() {
+                *c += 1;
+                if *c >= STATE_BATCH {
+                    *c = 0;
+                    save_local = true;
+                }
+            }
+            if save_local {
+                let st = SyncState {
+                    remote_root: self.remote_root.to_string(),
+                    entries: self.entries.lock().map(|e| e.clone()).unwrap_or_default(),
+                    last_full_check: self.last_full_check,
+                };
+                if let Err(e) = save_state(self.vault_root, &st) {
+                    self.record_error(format!("同步状态落盘失败（不影响续传）：{e:#}"));
+                }
+            }
+
+            let mut write_manifest = false;
+            if let Ok(mut c) = self.manifest_dirty.lock() {
+                *c += 1;
+                if *c >= MANIFEST_BATCH {
+                    *c = 0;
+                    write_manifest = true;
+                }
+            }
+            if write_manifest {
+                let files: Vec<FileMeta> =
+                    self.view.lock().map(|v| v.values().cloned().collect()).unwrap_or_default();
+                if let Err(e) = self.client.put_manifest(self.remote_root, &files, self.cancel) {
+                    self.record_error(format!("远端清单回写失败（不影响续传，下次同步自愈）：{e:#}"));
+                }
+            }
+        }
     }
 
-    // 5. 重建远端视图 + 同步状态：上传成功的文件以本地元数据为准写入清单
-    // （远端真实 mtime 以服务器时钟为准，但清单是本引擎的权威视图，自洽即可）；
-    // 下载/未变化的文件沿用第 1 步得到的远端元数据。失败/取消的条目没有指纹，
-    // 下次同步会重试——这正是自愈想要的。不再全量重列远端（坚果云限流友好）。
-    if !cancel.load(Ordering::SeqCst) {
+    /// 执行单个文件操作；成功即更新 view/entries（断点续传的增量记录）。
+    fn do_one(sh: &Shared, kind: OpKind, rel: &str) {
+        let remote = format!("{}/{}", sh.remote_root, rel);
+        match kind {
+            OpKind::Up => {
+                let local_path = sh.vault_root.join(rel);
+                let r = sh
+                    .client
+                    .ensure_parent_dirs(&remote, &sh.ensured, sh.cancel)
+                    .and_then(|_| sh.client.upload(&local_path, &remote, sh.cancel));
+                match r {
+                    Ok(()) => {
+                        if let Some(l) = sh.local_map.get(rel) {
+                            if let Ok(mut v) = sh.view.lock() {
+                                v.insert(rel.into(), l.clone());
+                            }
+                            if let Ok(mut e) = sh.entries.lock() {
+                                e.insert(
+                                    rel.into(),
+                                    SyncEntry {
+                                        local_mtime: l.mtime,
+                                        local_size: l.size,
+                                        remote_mtime: l.mtime,
+                                        remote_size: l.size,
+                                    },
+                                );
+                            }
+                        }
+                        if let Ok(mut rep) = sh.report.lock() {
+                            rep.uploaded += 1;
+                        }
+                    }
+                    Err(e) => sh.record_error(format!("{rel}：{e:#}")),
+                }
+                sh.note_done("上传", rel);
+            }
+            OpKind::Down => {
+                let local_path = sh.vault_root.join(rel);
+                let meta = sh.remote_map.get(rel).cloned();
+                let mtime = meta.as_ref().map(|m| m.mtime).unwrap_or(0);
+                match sh.client.download(&remote, &local_path, mtime, sh.cancel) {
+                    Ok(()) => {
+                        if let Some(m) = meta {
+                            // 下载后本地 mtime 已回写为远端值，双端指纹同远端元数据
+                            if let Ok(mut e) = sh.entries.lock() {
+                                e.insert(
+                                    rel.into(),
+                                    SyncEntry {
+                                        local_mtime: m.mtime,
+                                        local_size: m.size,
+                                        remote_mtime: m.mtime,
+                                        remote_size: m.size,
+                                    },
+                                );
+                            }
+                        }
+                        if let Ok(mut rep) = sh.report.lock() {
+                            rep.downloaded += 1;
+                        }
+                    }
+                    Err(e) => sh.record_error(format!("{rel}：{e:#}")),
+                }
+                sh.note_done("下载", rel);
+            }
+            OpKind::Conflict => {
+                // 双份保留：本地版本上传为 <rel>.qvconflict-<ts>；远端版本下载到 .qb/conflicts/<ts>/<rel>
+                let local_path = sh.vault_root.join(rel);
+                let rmeta = sh.remote_map.get(rel).cloned();
+                let mut ok = true;
+                let up_remote = format!("{remote}.qvconflict-{}", sh.ts);
+                if let Err(e) = sh
+                    .client
+                    .ensure_parent_dirs(&up_remote, &sh.ensured, sh.cancel)
+                    .and_then(|_| sh.client.upload(&local_path, &up_remote, sh.cancel))
+                {
+                    sh.record_error(format!("{rel} 冲突备份上传失败：{e:#}"));
+                    ok = false;
+                }
+                let mtime = rmeta.as_ref().map(|m| m.mtime).unwrap_or(0);
+                let copy_rel = format!("conflicts/{}/{rel}", sh.ts);
+                if let Err(e) = sh.client.download(
+                    &remote,
+                    &sh.vault_root.join(".qb").join(&copy_rel),
+                    mtime,
+                    sh.cancel,
+                ) {
+                    sh.record_error(format!("{rel} 冲突副本下载失败：{e:#}"));
+                    ok = false;
+                }
+                if ok {
+                    // 双份都保留成功：指纹记为新现状（与结束重建口径一致），避免下次再判冲突
+                    if let (Some(l), Some(rm)) = (sh.local_map.get(rel), rmeta.as_ref()) {
+                        if let Ok(mut e) = sh.entries.lock() {
+                            e.insert(
+                                rel.into(),
+                                SyncEntry {
+                                    local_mtime: l.mtime,
+                                    local_size: l.size,
+                                    remote_mtime: rm.mtime,
+                                    remote_size: rm.size,
+                                },
+                            );
+                        }
+                    }
+                    if let Ok(mut rep) = sh.report.lock() {
+                        rep.conflicts.push(rel.into());
+                    }
+                }
+                sh.note_done("冲突处理", rel);
+            }
+        }
+    }
+
+    let sh = Shared {
+        client: &client,
+        vault_root,
+        remote_root: &remote_root,
+        cancel,
+        ts: &ts,
+        total,
+        ensured: Mutex::new(ensured_seed),
+        view: Mutex::new(remote_files.iter().cloned().map(|m| (m.rel.clone(), m)).collect()),
+        entries: Mutex::new(state.entries.clone()),
+        local_map: &local_map,
+        remote_map: &remote_map,
+        report: Mutex::new(report),
+        done: AtomicUsize::new(0),
+        last_full_check: state.last_full_check,
+        state_dirty: Mutex::new(0),
+        manifest_dirty: Mutex::new(0),
+        progress: Mutex::new(progress),
+    };
+    if !ops.is_empty() {
+        let next = AtomicUsize::new(0);
+        let workers = 3.min(ops.len());
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((kind, rel)) = ops.get(i) else { break };
+                        if sh.cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        do_one(&sh, *kind, rel);
+                    }
+                });
+            }
+        });
+        if cancel.load(Ordering::SeqCst) {
+            // 取消前把已完成文件的指纹最终落盘一次（消灭 note_done 节流批次的尾差，
+            // 如 236 停 → 盘上记 236 个而不是 25 的整数倍），下次同步精确续传
+            let st = SyncState {
+                remote_root: remote_root.clone(),
+                entries: sh.entries.lock().map(|e| e.clone()).unwrap_or_default(),
+                last_full_check: state.last_full_check,
+            };
+            if let Err(e) = save_state(vault_root, &st) {
+                eprintln!("取消时同步状态落盘失败：{e:#}");
+            }
+            bail!("已取消");
+        }
+    }
+    let mut report = sh.report.into_inner().unwrap_or_default();
+    let view: BTreeMap<String, FileMeta> = sh.view.into_inner().unwrap_or_default();
+    let inc_entries: BTreeMap<String, SyncEntry> = sh.entries.into_inner().unwrap_or_default();
+
+    // 5. 最终重建（正常完成时）：以新鲜本地遍历为准重建指纹，并把最终远端视图回写清单。
+    //    上传成功的文件以本地元数据为准（远端真实 mtime 以服务器时钟为准，
+    //    但清单是本引擎的权威视图，自洽即可）；失败条目没有新指纹，下次重试（自愈）。
+    {
         let fresh_local = walk_local(vault_root, sync_git)?;
-        let mut view: BTreeMap<String, FileMeta> =
-            remote_files.iter().cloned().map(|m| (m.rel.clone(), m)).collect();
-        for rel in &plan.uploads {
-            if let Some(l) = fresh_local.iter().find(|m| m.rel == *rel) {
-                view.insert(rel.clone(), l.clone());
+        // 续传信任补登：本地有、远端视图没有、但增量指纹表明上次已成功上传且本地未再改
+        // 的文件，补进远端视图——重开同步的"已信任"文件由此进入清单，一次同步彻底收敛，
+        // 之后按普通不变文件维护（build_plan 的信任分支只在清单缺失时触发）。
+        // full_check 时跳过：视图是真实列举结果，信任文件若真缺失已在上面被重新上传，
+        // 上传失败的绝不能靠补登蒙混进清单。
+        let mut view = view;
+        if !full_check {
+            for l in &fresh_local {
+                if view.contains_key(&l.rel) {
+                    continue;
+                }
+                if let Some(e) = inc_entries.get(&l.rel) {
+                    if e.local_mtime == l.mtime
+                        && e.local_size == l.size
+                        && e.remote_mtime == l.mtime
+                        && e.remote_size == l.size
+                    {
+                        view.insert(l.rel.clone(), l.clone());
+                    }
+                }
             }
         }
         let new_files: Vec<FileMeta> = view.values().cloned().collect();
-        if let Err(e) = client.put_manifest(&remote_root, &new_files) {
+        if let Err(e) = client.put_manifest(&remote_root, &new_files, cancel) {
             report.errors.push(format!("远端清单回写失败（不影响本次同步，下次将全量校验）：{e:#}"));
         }
         state.entries.clear();
@@ -1072,6 +1601,10 @@ pub fn run_sync(
                     },
                 );
             }
+        }
+        // 全量校验成功完成 → 刷新自动收敛的时间戳（每日一次判据）
+        if full_check {
+            state.last_full_check = chrono::Utc::now().timestamp();
         }
         if let Err(e) = save_state(vault_root, &state) {
             report.errors.push(format!("同步状态保存失败（不影响数据）：{e:#}"));
@@ -1138,7 +1671,7 @@ mod tests {
 
     #[test]
     fn build_plan_scenarios() {
-        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new() };
+        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
         // 无记录：仅本地 → 上传；仅远端 → 下载；双端同刻同大小 → 不变；双端都有按 mtime 新者胜
         let local = vec![fm("a.md", 10, 100), fm("b.md", 10, 50), fm("c.md", 10, 200)];
         let remote = vec![fm("b.md", 10, 50), fm("c.md", 10, 300), fm("d.md", 5, 10)];
@@ -1160,6 +1693,48 @@ mod tests {
         let remote3 = vec![fm("a.md", 12, 95)];
         let plan = build_plan(&local2, &remote3, &state);
         assert_eq!(plan.conflicts, vec!["a.md"]);
+    }
+
+    #[test]
+    fn build_plan_resume_trusts_uploaded_fingerprints() {
+        // v0.44.7 续传信任：远端清单缺失但本地指纹表明上次已上传成功且本地未再改 → 不重传
+        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
+        let local = vec![fm("up.md", 10, 500), fm("edited.md", 10, 500), fm("never.md", 10, 500)];
+        // up.md：上传口径指纹（remote == local）→ 信任
+        state.entries.insert(
+            "up.md".into(),
+            SyncEntry { local_mtime: 500, local_size: 10, remote_mtime: 500, remote_size: 10 },
+        );
+        // edited.md：指纹在，但本地已再改 → 不信任，重传
+        state.entries.insert(
+            "edited.md".into(),
+            SyncEntry { local_mtime: 500, local_size: 10, remote_mtime: 500, remote_size: 10 },
+        );
+        let local = vec![fm("up.md", 10, 500), fm("edited.md", 10, 600), fm("never.md", 10, 500)];
+        let plan = build_plan(&local, &[], &state);
+        assert_eq!(plan.uploads, vec!["edited.md", "never.md"]);
+        assert_eq!(plan.unchanged, 1); // up.md 不重传
+        assert_eq!(plan.trusted, 1);
+
+        // v0.44.10 全量校验（trust=false）禁用信任：远端被删的文件必须重新上传
+        let plan = build_plan_with(&local, &[], &state, false);
+        assert_eq!(plan.uploads, vec!["edited.md", "never.md", "up.md"]);
+        assert_eq!(plan.trusted, 0);
+    }
+
+    #[test]
+    fn auto_full_check_gate() {
+        // v0.44.10 自动收敛判据：从未校验 / 距今 ≥24h → 该做；刚校验过 → 不做
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(should_auto_full_check(root));
+        let mut st = SyncState::default();
+        st.last_full_check = chrono::Utc::now().timestamp();
+        save_state(root, &st).unwrap();
+        assert!(!should_auto_full_check(root));
+        st.last_full_check = chrono::Utc::now().timestamp() - 25 * 3600;
+        save_state(root, &st).unwrap();
+        assert!(should_auto_full_check(root));
     }
 
     #[test]
@@ -1228,6 +1803,73 @@ mod tests {
     }
 
     #[test]
+    fn resume_after_cancel_only_uploads_remaining() {
+        // v0.44.15 取消后续传正确性（用户要求验证"停止后下次能否接着传完"）：
+        // 模拟同步到一半被取消后的三方状态——
+        // f1/f2：已在远端清单（清单批回写时记上）；
+        // f3/f4：已 PUT 成功但清单还没来得及回写（只有本地指纹，即"信任"情形）；
+        // f5/f6：还排没来得及传（本地有、清单无、无指纹）。
+        // 期望：续传只上传 f5/f6；f1~f4 全部不重传。
+        let local: Vec<FileMeta> = (1..=6).map(|i| fm(&format!("f{i}.md"), 10, i)).collect();
+        let remote = vec![fm("f1.md", 10, 1), fm("f2.md", 10, 2)];
+        let mut state = SyncState { remote_root: "/Q".into(), entries: BTreeMap::new(), last_full_check: 0 };
+        // 清单口径指纹（remote 元数据 = 清单记录）
+        for i in [1i64, 2] {
+            state.entries.insert(
+                format!("f{i}.md"),
+                SyncEntry { local_mtime: i, local_size: 10, remote_mtime: i, remote_size: 10 },
+            );
+        }
+        // 上传口径指纹（remote 元数据 = 本地，清单缺失）
+        for i in [3i64, 4] {
+            state.entries.insert(
+                format!("f{i}.md"),
+                SyncEntry { local_mtime: i, local_size: 10, remote_mtime: i, remote_size: 10 },
+            );
+        }
+        let plan = build_plan(&local, &remote, &state);
+        assert_eq!(plan.uploads, vec!["f5.md".to_string(), "f6.md".to_string()], "续传必须只传未传过的");
+        assert_eq!(plan.trusted, 2, "f3/f4 应凭指纹信任");
+        // unchanged 含信任文件（信任分支同时累加两者）：f1/f2 不变 + f3/f4 信任 = 4
+        assert_eq!(plan.unchanged, 4);
+        assert!(plan.downloads.is_empty() && plan.conflicts.is_empty());
+        // 全量校验口径（trust=false）：清单缺失的 f3/f4 必须回到待传列表
+        let plan_fc = build_plan_with(&local, &remote, &state, false);
+        assert_eq!(plan_fc.uploads.len(), 4, "全量校验时 f3/f4 也要重传");
+        assert_eq!(plan_fc.trusted, 0);
+    }
+
+    #[test]
+    fn rate_limit_pace_bumps_caps_and_decays() {
+        // v0.44.12 自适应限速：429 翻倍升速（3s 起步、30s 封顶），成功 30 次减半
+        let cfg = WebDavConfig {
+            server_url: "https://dav.jianguoyun.com/dav".into(),
+            username: "u".into(),
+            password: "p".into(),
+            remote_dir: String::new(),
+            sync_git_dir: None,
+        };
+        let c = DavClient::new_with_timeout(&cfg, 5).unwrap();
+        assert_eq!(c.pace_secs.load(Ordering::Relaxed), 0);
+        c.bump_pace();
+        assert_eq!(c.pace_secs.load(Ordering::Relaxed), 3);
+        c.bump_pace();
+        assert_eq!(c.pace_secs.load(Ordering::Relaxed), 6);
+        c.bump_pace();
+        c.bump_pace();
+        c.bump_pace();
+        assert_eq!(c.pace_secs.load(Ordering::Relaxed), 30, "限速应封顶 30s");
+        for _ in 0..30 {
+            c.decay_pace();
+        }
+        assert_eq!(c.pace_secs.load(Ordering::Relaxed), 15, "30 次成功减半");
+        for _ in 0..30 {
+            c.decay_pace();
+        }
+        assert_eq!(c.pace_secs.load(Ordering::Relaxed), 7);
+    }
+
+    #[test]
     fn vault_remote_root_uses_subfolder() {
         // v0.44.5：每库一个远端子文件夹（远程目录/<vault 文件夹名>）
         let cfg = WebDavConfig {
@@ -1243,6 +1885,33 @@ mod tests {
         assert_eq!(vault_remote_root(&cfg2, Path::new("/a/My Vault")), "/My Vault");
         // 根路径无文件夹名 → 兜底 vault
         assert_eq!(vault_remote_root(&cfg2, Path::new("/")), "/vault");
+    }
+
+    #[test]
+    fn missing_dir_chain_basic() {
+        // v0.44.6：目录存在性记忆——已确认的目录零请求，只补真正缺失的层级（先父后子）
+        let mut ensured: HashSet<String> = HashSet::new();
+        ensured.insert("/Q/Test".into());
+        // 全部缺失：从浅到深
+        assert_eq!(
+            missing_dir_chain("/Q/Test/questions/ch1", &ensured),
+            vec!["/Q/Test/questions".to_string(), "/Q/Test/questions/ch1".to_string()]
+        );
+        // 祖先已确认：只补叶子
+        ensured.insert("/Q/Test/questions".into());
+        assert_eq!(missing_dir_chain("/Q/Test/questions/ch1", &ensured), vec!["/Q/Test/questions/ch1".to_string()]);
+        // 整链已确认：空
+        ensured.insert("/Q/Test/questions/ch1".into());
+        assert!(missing_dir_chain("/Q/Test/questions/ch1", &ensured).is_empty());
+        // 单层且已确认：空；单层缺失：连其祖先一起补（此处 /Q 未确认）
+        assert!(missing_dir_chain("/Q/Test", &ensured).is_empty());
+        assert_eq!(missing_dir_chain("/Q/Other", &ensured), vec!["/Q".to_string(), "/Q/Other".to_string()]);
+        // 补上 /Q 后再查：只单层
+        ensured.insert("/Q".into());
+        assert_eq!(missing_dir_chain("/Q/Other", &ensured), vec!["/Q/Other".to_string()]);
+        // 根/空目录：空
+        assert!(missing_dir_chain("", &ensured).is_empty());
+        assert!(missing_dir_chain("/", &ensured).is_empty());
     }
 
     #[test]

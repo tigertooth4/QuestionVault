@@ -38,7 +38,9 @@ impl IndexDb {
                 knowledge TEXT NOT NULL DEFAULT '[]',
                 keywords TEXT NOT NULL DEFAULT '[]',
                 created TEXT, updated TEXT,
-                content TEXT NOT NULL
+                content TEXT NOT NULL,
+                file_mtime INTEGER NOT NULL DEFAULT 0,
+                file_size INTEGER NOT NULL DEFAULT 0
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS questions_fts USING fts5(id UNINDEXED, text);
             CREATE TABLE IF NOT EXISTS embeddings(
@@ -146,6 +148,17 @@ impl IndexDb {
                 [],
             )?;
         }
+        // 增量列（v0.44.9 file_mtime/file_size）：增量扫描的跳过判据，老库 0 = 首次全量重建
+        if !cols.iter().any(|c| c == "file_mtime") {
+            self.conn.execute(
+                "ALTER TABLE questions ADD COLUMN file_mtime INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+            self.conn.execute(
+                "ALTER TABLE questions ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -158,35 +171,48 @@ impl IndexDb {
 
     // ---------- 题目写入 ----------
 
+    /// 常规写入（不携带文件元数据：file_mtime/size 记 0，下次 scan 会重扫该题一次后收敛）。
+    /// 刚写完文件、知道元数据的调用方请用 `upsert_question_meta` 避免这次重扫。
     pub fn upsert_question(&self, relpath: &str, doc: &QuestionDoc) -> Result<()> {
+        Self::upsert_on(&self.conn, relpath, doc, 0, 0)
+    }
+
+    /// 携带文件元数据的写入（file_mtime/file_size 是增量扫描的跳过判据）。
+    pub fn upsert_question_meta(&self, relpath: &str, doc: &QuestionDoc, file_mtime: i64, file_size: i64) -> Result<()> {
+        Self::upsert_on(&self.conn, relpath, doc, file_mtime, file_size)
+    }
+
+    /// 底层写入：任意 Connection（单条或事务共用）。file_mtime/file_size 为
+    /// 增量扫描（scan 跳过未改动文件）的判据，调用方取 fs metadata。
+    fn upsert_on(conn: &Connection, relpath: &str, doc: &QuestionDoc, file_mtime: i64, file_size: i64) -> Result<()> {
         let m = &doc.meta;
         let knowledge = serde_json::to_string(&m.knowledge)?;
         let keywords = serde_json::to_string(&m.keywords)?;
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO questions(id,relpath,chapter,qtype,difficulty,score,source,source_detail,
-                    has_images,has_tikz,answer_ai,answer_len,knowledge,keywords,created,updated,content)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                    has_images,has_tikz,answer_ai,answer_len,knowledge,keywords,created,updated,content,
+                    file_mtime,file_size)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
              ON CONFLICT(id) DO UPDATE SET
                 relpath=?2, chapter=?3, qtype=?4, difficulty=?5, score=?6, source=?7,
                 source_detail=?8,
                 has_images=?9, has_tikz=?10, answer_ai=?11, answer_len=?12, knowledge=?13, keywords=?14,
-                created=?15, updated=?16, content=?17",
+                created=?15, updated=?16, content=?17, file_mtime=?18, file_size=?19",
             params![
                 m.id, relpath, m.chapter, m.qtype, m.difficulty, m.score, m.source,
                 m.source_detail,
                 m.has_images as i32, m.has_tikz as i32, m.answer_ai_generated as i32,
                 crate::export::split_answer(&doc.body).1.trim().len() as i64,
-                knowledge, keywords, m.created, m.updated, doc.body
+                knowledge, keywords, m.created, m.updated, doc.body, file_mtime, file_size
             ],
         )?;
-        self.conn
-            .execute("DELETE FROM questions_fts WHERE id = ?1", params![m.id])?;
-        self.conn.execute(
+        conn.execute("DELETE FROM questions_fts WHERE id = ?1", params![m.id])?;
+        conn.execute(
             "INSERT INTO questions_fts(id, text) VALUES(?1, ?2)",
             params![m.id, tokenize::index_text(&doc.body)],
         )?;
         let hash = embedding_content_hash(&doc.body);
-        self.conn.execute(
+        conn.execute(
             "DELETE FROM embeddings WHERE question_id = ?1
              AND (content_hash IS NULL OR content_hash != ?2)",
             params![m.id, hash],
@@ -194,13 +220,55 @@ impl IndexDb {
         Ok(())
     }
 
+    /// 扫描落库（v0.44.9）：全部 upsert + 删除缺失文件单事务提交。
+    /// 此前 scan 逐题逐语句 autocommit，1900 题 ≈ 上万次 fsync，是大库打开慢的元凶。
+    /// 返回 (新增或更新数, 删除数)。
+    pub fn sync_scan(&mut self, upserts: &[(String, QuestionDoc, i64, i64)], keep: &[String]) -> Result<(u32, u32)> {
+        let tx = self.conn.transaction()?;
+        let mut upserted = 0u32;
+        for (rp, doc, mt, sz) in upserts {
+            Self::upsert_on(&tx, rp, doc, *mt, *sz)?;
+            upserted += 1;
+        }
+        let mut stmt = tx.prepare("SELECT relpath FROM questions")?;
+        let existing: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(stmt);
+        let keep: std::collections::HashSet<&str> = keep.iter().map(|s| s.as_str()).collect();
+        let mut removed = 0u32;
+        for rp in existing {
+            if !keep.contains(rp.as_str()) {
+                Self::remove_by_relpath_on(&tx, &rp)?;
+                removed += 1;
+            }
+        }
+        tx.commit()?;
+        Ok((upserted, removed))
+    }
+
+    /// relpath → (file_mtime, file_size) 全量预载：增量扫描的跳过判据。
+    pub fn file_meta_map(&self) -> Result<std::collections::BTreeMap<String, (i64, i64)>> {
+        let mut stmt = self.conn.prepare("SELECT relpath, file_mtime, file_size FROM questions")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        let mut map = std::collections::BTreeMap::new();
+        for r in rows {
+            let (rp, mt, sz) = r?;
+            map.insert(rp, (mt, sz));
+        }
+        Ok(map)
+    }
+
     pub fn remove_by_relpath(&self, relpath: &str) -> Result<()> {
-        self.conn.execute(
+        Self::remove_by_relpath_on(&self.conn, relpath)
+    }
+
+    fn remove_by_relpath_on(conn: &Connection, relpath: &str) -> Result<()> {
+        conn.execute(
             "DELETE FROM questions_fts WHERE id = (SELECT id FROM questions WHERE relpath = ?1)",
             params![relpath],
         )?;
-        self.conn
-            .execute("DELETE FROM questions WHERE relpath = ?1", params![relpath])?;
+        conn.execute("DELETE FROM questions WHERE relpath = ?1", params![relpath])?;
         Ok(())
     }
 

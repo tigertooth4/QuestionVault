@@ -149,7 +149,18 @@ pub fn generate_answers(
             doc.meta.updated = Some(today());
             let path: PathBuf = vault.questions_dir().join(&rec.relpath);
             fs::write(&path, frontmatter::render_question(&doc))?;
-            db.upsert_question(&rec.relpath, &doc)?;
+            let (mt, sz) = fs::metadata(&path)
+                .map(|md| {
+                    let mt = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    (mt, md.len() as i64)
+                })
+                .unwrap_or((0, 0));
+            db.upsert_question_meta(&rec.relpath, &doc, mt, sz)?;
             Ok(())
         })();
         match outcome {

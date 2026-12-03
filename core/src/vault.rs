@@ -135,8 +135,12 @@ impl Vault {
     }
 
     pub fn scan_with(&self, on_file: impl Fn(u32, &str)) -> Result<VaultStats> {
-        let db = self.open_index()?;
+        let mut db = self.open_index()?;
+        // v0.44.9 增量扫描：file_mtime+file_size 与索引一致的文件跳过解析与写入，
+        // 重开题库只处理真正新增/改动/删除的题目；全部写入单事务提交。
+        let meta_map = db.file_meta_map()?;
         let mut seen: Vec<String> = Vec::new();
+        let mut pending: Vec<(String, crate::model::QuestionDoc, i64, i64)> = Vec::new();
         let mut n = 0u32;
         for entry in WalkDir::new(self.questions_dir())
             .max_depth(3)
@@ -146,6 +150,32 @@ impl Vault {
             let path = entry.path();
             if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
                 continue;
+            }
+            let relpath = path
+                .strip_prefix(self.questions_dir())
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let (mtime, size) = entry
+                .metadata()
+                .ok()
+                .map(|md| {
+                    let mt = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    (mt, md.len() as i64)
+                })
+                .unwrap_or((0, 0));
+            if meta_map
+                .get(&relpath)
+                .map(|&(m, s)| m == mtime && s == size)
+                .unwrap_or(false)
+            {
+                seen.push(relpath);
+                continue; // 未改动：跳过解析与索引写入
             }
             let text = match fs::read_to_string(path) {
                 Ok(t) => t,
@@ -157,17 +187,12 @@ impl Vault {
             if doc.meta.id.is_empty() {
                 continue; // 无 id 的文件不索引（避免互相覆盖）
             }
-            let relpath = path
-                .strip_prefix(self.questions_dir())
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
             n += 1;
             on_file(n, &relpath);
-            let _ = db.upsert_question(&relpath, &doc);
+            pending.push((relpath.clone(), doc, mtime, size));
             seen.push(relpath);
         }
-        db.delete_missing(&seen)?;
+        db.sync_scan(&pending, &seen)?;
         self.stats_with(&db)
     }
 
@@ -281,7 +306,18 @@ impl Vault {
             doc.meta.updated = Some(today.clone());
             let path = self.questions_dir().join(&rec.relpath);
             fs::write(&path, frontmatter::render_question(&doc))?;
-            db.upsert_question(&rec.relpath, &doc)?;
+            let (mt, sz) = fs::metadata(&path)
+                .map(|md| {
+                    let mt = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    (mt, md.len() as i64)
+                })
+                .unwrap_or((0, 0));
+            db.upsert_question_meta(&rec.relpath, &doc, mt, sz)?;
             changed += 1;
         }
         Ok(changed)
@@ -608,6 +644,44 @@ mod tests {
         crate::pipeline::discard_inbox_item(&v, "batch-20261026-abcd", "q_import2").unwrap();
         v.scan().unwrap();
         assert_eq!(db.search("", &pool_filter()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scan_is_incremental() {
+        // v0.44.9：file_mtime+size 未变的题第二次扫描跳过；改动后必须拾取
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vault");
+        let v = Vault::create(&root).unwrap();
+        let qdir = v.questions_dir().join("微积分").join("q0001");
+        fs::create_dir_all(&qdir).unwrap();
+        let qpath = qdir.join("question.md");
+        fs::write(
+            &qpath,
+            "---\nid: q0001\ntype: 计算题\nchapter: 微积分\ndifficulty: 2\n---\n\n原题干内容。",
+        )
+        .unwrap();
+        let stats = v.scan().unwrap();
+        assert_eq!(stats.question_count, 1);
+
+        // 无改动再扫：题数稳定、索引完好（跳过路径没把库搞坏）
+        let stats = v.scan().unwrap();
+        assert_eq!(stats.question_count, 1);
+        let db = v.open_index().unwrap();
+        assert!(db.get_question("q0001").unwrap().is_some());
+
+        // 改内容并显式拨 mtime +2s（防同秒粒度），增量扫描必须拾取新内容
+        fs::write(
+            &qpath,
+            "---\nid: q0001\ntype: 计算题\nchapter: 微积分\ndifficulty: 2\n---\n\n改后的题干内容。",
+        )
+        .unwrap();
+        let cur = fs::metadata(&qpath).unwrap().modified().unwrap();
+        let bumped = cur + std::time::Duration::from_secs(2);
+        fs::set_times(&qpath, fs::FileTimes::new().set_modified(bumped)).unwrap();
+        let stats = v.scan().unwrap();
+        assert_eq!(stats.question_count, 1);
+        let rec = db.get_question("q0001").unwrap().unwrap();
+        assert!(rec.doc.body.contains("改后的题干内容"), "增量扫描未拾取改动");
     }
 
     #[test]
