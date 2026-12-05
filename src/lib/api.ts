@@ -7,6 +7,8 @@ export interface RegisteredVault {
   name: string;
   path: string;
   last_opened: string | null;
+  /** questions/ 下最新文件修改时间（list_vaults 实时计算） */
+  last_updated: string | null;
 }
 
 export interface VaultStats {
@@ -22,6 +24,7 @@ export interface VaultStats {
 }
 
 export interface OpenResult {
+  name: string;
   path: string;
   stats: VaultStats;
 }
@@ -264,6 +267,16 @@ export interface AppSettings {
   webdav?: WebDavConfig | null;
 }
 
+/** 设置页显式拉取/上传 settings.json 的结果（与题库同步完全分开） */
+export interface AppSettingsSyncOutcome {
+  settings: AppSettings;
+  action: "downloaded" | "uploaded";
+  remote_path: string;
+  updated_at: number;
+  /** embedding 配置变化、旧相似索引已清空 */
+  emb_reset: boolean;
+}
+
 /** v0.44.0 WebDAV 同步（密码 = 服务商「应用密码」，与 API key 一样存本机 settings.json） */
 export interface WebDavConfig {
   server_url: string;
@@ -343,6 +356,11 @@ export const api = {
   openVault: (path: string) => invoke<OpenResult>("open_vault", { path }),
   /** v0.45.0 iPad 版专属：打开/创建应用容器默认题库（桌面无此命令，仅 iOS 调用） */
   openDefaultVault: () => invoke<OpenResult>("open_default_vault_cmd"),
+  /** iPad：按名称在应用文档目录创建题库 */
+  createVaultInDocuments: (name: string) =>
+    invoke<OpenResult>("create_vault_in_documents_cmd", { name }),
+  /** iPad：打开最近使用的题库；无题库返回 null */
+  openLastVault: () => invoke<OpenResult | null>("open_last_vault_cmd"),
   closeVault: () => invoke<void>("close_vault"),
   rescan: () => invoke<VaultStats>("rescan"),
   vaultStats: () => invoke<VaultStats>("vault_stats"),
@@ -450,6 +468,12 @@ export const api = {
   syncCancel: () => invoke<void>("sync_cancel_cmd"),
   syncTest: (cfg: WebDavConfig) => invoke<DavTestResult>("sync_test_cmd", { cfg }),
   syncStatus: () => invoke<SyncStatusResult>("sync_status_cmd"),
+  /** 从 WebDAV 显式拉取设置并覆盖本机（不传题库文件） */
+  appSettingsPull: (cfg: WebDavConfig) =>
+    invoke<AppSettingsSyncOutcome>("app_settings_pull_cmd", { cfg }),
+  /** 把设置页当前设置上传覆盖 WebDAV 远端文件（不传题库文件） */
+  appSettingsPush: (settings: AppSettings) =>
+    invoke<AppSettingsSyncOutcome>("app_settings_push_cmd", { settings }),
   onSyncProgress: (cb: (p: SyncProgress) => void) => onSyncProgress(cb),
   onSyncDone: (cb: (d: SyncDone) => void) => onSyncDone(cb),
   /** 编辑时：粘贴的答案代码/文本 → Markdown 答案（无状态） */

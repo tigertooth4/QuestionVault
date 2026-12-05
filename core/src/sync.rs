@@ -37,6 +37,9 @@ use crate::model::WebDavConfig;
 /// 记录「远端现在有哪些文件、各自的 mtime/size」。
 const MANIFEST_REL: &str = ".qv-sync/manifest.json";
 const MANIFEST_NAME: &str = "manifest.json";
+/// 应用级共享设置：放在远程目录根部，与具体题库无关。
+const APP_SETTINGS_DIR: &str = "_qv_app";
+const APP_SETTINGS_FILE: &str = "settings.json";
 
 /// 断点续传落盘批次：本地指纹每 25 个文件节流落盘一次（磁盘廉价）。
 const STATE_BATCH: usize = 25;
@@ -1035,6 +1038,132 @@ impl DavClient {
         }
         Ok(())
     }
+
+    /// GET 一个远端文本文件；404/410 返回 None。
+    fn get_optional_text(&self, remote_path: &str, cancel: &AtomicBool) -> Result<Option<String>> {
+        let resp = self.send_with_retry(
+            &|| {
+                self.http
+                    .get(self.url(remote_path))
+                    .header("Authorization", &self.auth)
+                    .build()
+                    .expect("构造 GET 请求失败")
+            },
+            &format!("读取远端文件：{remote_path}"),
+            cancel,
+        )?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            bail!(
+                "读取远端文件失败（{remote_path}）返回 {status}{}",
+                status_hint(status)
+            );
+        }
+        Ok(Some(resp.text().context("读取远端文件内容失败")?))
+    }
+
+    /// PUT 一个远端文本文件；自动确保父目录存在。
+    fn put_text(&self, remote_path: &str, body: &str, cancel: &AtomicBool) -> Result<()> {
+        if let Some((parent, _)) = remote_path.rsplit_once('/') {
+            self.mkcol_all(parent, cancel)?;
+        }
+        let resp = self.send_with_retry(
+            &|| {
+                self.http
+                    .request(Self::dav_method("PUT"), self.url(remote_path))
+                    .header("Authorization", &self.auth)
+                    .body(body.to_string())
+                    .build()
+                    .expect("构造 PUT 请求失败")
+            },
+            &format!("写入远端文件：{remote_path}"),
+            cancel,
+        )?;
+        let status = resp.status();
+        if !(status.is_success() || status == reqwest::StatusCode::NO_CONTENT) {
+            let t = resp.text().unwrap_or_default();
+            bail!(
+                "写入远端文件 {remote_path} 返回 {status}：{}",
+                t.chars().take(200).collect::<String>()
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingsSyncReport {
+    /// "uploaded" | "downloaded" | "unchanged"
+    pub action: String,
+    pub remote_path: String,
+    pub local_updated_at: i64,
+    pub remote_updated_at: i64,
+}
+
+/// 远端共享设置路径：<远程目录>/_qv_app/settings.json。
+pub fn app_settings_remote_path(cfg: &WebDavConfig) -> String {
+    let base = norm_remote_dir_for(&cfg.remote_dir, &cfg.server_url);
+    if base.is_empty() {
+        format!("/{APP_SETTINGS_DIR}/{APP_SETTINGS_FILE}")
+    } else {
+        format!("{base}/{APP_SETTINGS_DIR}/{APP_SETTINGS_FILE}")
+    }
+}
+
+/// 从远端拉取应用设置并覆盖本地（显式操作，不做时间比较）。
+/// 只覆盖可同步字段，WebDAV 凭据、OCR 本机路径等设备专属字段保持不变；
+/// 落盘时沿用远端的 updated_at，避免下次上传产生无意义的旧时间戳。
+pub fn pull_app_settings(
+    cfg: &WebDavConfig,
+    local: &mut crate::vault::AppSettings,
+    cancel: &AtomicBool,
+) -> Result<SettingsSyncReport> {
+    let client = DavClient::new(cfg)?;
+    let remote_path = app_settings_remote_path(cfg);
+    let remote_text = client
+        .get_optional_text(&remote_path, cancel)?
+        .with_context(|| format!("远端还没有设置文件（{remote_path}），请先在一端上传设置"))?;
+    let remote_view: crate::vault::SyncableSettings = serde_json::from_str(&remote_text)
+        .with_context(|| format!("远端设置文件损坏（{remote_path}）"))?;
+    if remote_view.schema_version > 1 {
+        bail!(
+            "远端设置版本过新（schema_version={}），请升级本应用后再拉取",
+            remote_view.schema_version
+        );
+    }
+    crate::vault::apply_syncable_settings(local, &remote_view);
+    crate::vault::save_settings_at(local, remote_view.updated_at)?;
+    Ok(SettingsSyncReport {
+        action: "downloaded".into(),
+        remote_path,
+        local_updated_at: remote_view.updated_at,
+        remote_updated_at: remote_view.updated_at,
+    })
+}
+
+/// 把本地应用设置上传到远端并覆盖远端文件（显式操作，不做时间比较）。
+pub fn push_app_settings(
+    cfg: &WebDavConfig,
+    local: &crate::vault::AppSettings,
+    cancel: &AtomicBool,
+) -> Result<SettingsSyncReport> {
+    let client = DavClient::new(cfg)?;
+    let remote_path = app_settings_remote_path(cfg);
+    let view = crate::vault::SyncableSettings::from_settings(local);
+    client.put_text(
+        &remote_path,
+        &serde_json::to_string_pretty(&view).context("序列化本地设置失败")?,
+        cancel,
+    )?;
+    Ok(SettingsSyncReport {
+        action: "uploaded".into(),
+        remote_path,
+        local_updated_at: view.updated_at,
+        remote_updated_at: view.updated_at,
+    })
 }
 
 /// 从 dir 向上到远端根，收集 ensured 中缺失的目录，返回**创建顺序**（先父后子）。
@@ -1072,7 +1201,9 @@ fn status_hint(status: reqwest::StatusCode) -> &'static str {
 /// canonical_dir（/dav/QuestionVault/MA），允许末尾斜杠差异；空 href 视为自身垃圾条目。
 fn is_self_href(href: &str, remote_dir: &str, canonical_dir: &str) -> bool {
     let h = href.trim_end_matches('/');
-    h.is_empty() || h == remote_dir.trim_end_matches('/') || h == canonical_dir.trim_end_matches('/')
+    h.is_empty()
+        || h == remote_dir.trim_end_matches('/')
+        || h == canonical_dir.trim_end_matches('/')
 }
 
 fn strip_root(href: &str, remote_root: &str) -> Option<String> {
@@ -2512,6 +2643,26 @@ mod tests {
     }
 
     #[test]
+    fn app_settings_remote_path_uses_root_folder() {
+        let cfg = WebDavConfig {
+            server_url: "https://dav.jianguoyun.com/dav/".into(),
+            username: "u".into(),
+            password: "p".into(),
+            remote_dir: "/dav/QuestionVault".into(),
+            sync_git_dir: None,
+        };
+        assert_eq!(
+            app_settings_remote_path(&cfg),
+            "/QuestionVault/_qv_app/settings.json"
+        );
+        let empty = WebDavConfig {
+            remote_dir: String::new(),
+            ..cfg
+        };
+        assert_eq!(app_settings_remote_path(&empty), "/_qv_app/settings.json");
+    }
+
+    #[test]
     fn missing_dir_chain_basic() {
         // v0.44.6：目录存在性记忆——已确认的目录零请求，只补真正缺失的层级（先父后子）
         let mut ensured: HashSet<String> = HashSet::new();
@@ -2585,7 +2736,10 @@ mod tests {
         );
         // 不带 base_path 的旧比较方式全灭——正是这次事故的失败模式
         assert_eq!(
-            strip_root("/dav/QuestionVault/MA/questions/q1/question.md", "/QuestionVault/MA"),
+            strip_root(
+                "/dav/QuestionVault/MA/questions/q1/question.md",
+                "/QuestionVault/MA"
+            ),
             None
         );
     }
@@ -2594,8 +2748,16 @@ mod tests {
     fn self_href_filter_matches_both_path_systems() {
         // 自身条目：两种路径体系（剥段后的 remote_dir 与带 /dav 的 canonical）都要认，
         // 否则剥不掉自身 → 自身被当子目录无限入栈（v0.45.3 修复时一并加固）。
-        assert!(is_self_href("/QuestionVault/MA", "/QuestionVault/MA", "/dav/QuestionVault/MA"));
-        assert!(is_self_href("/dav/QuestionVault/MA/", "/QuestionVault/MA", "/dav/QuestionVault/MA"));
+        assert!(is_self_href(
+            "/QuestionVault/MA",
+            "/QuestionVault/MA",
+            "/dav/QuestionVault/MA"
+        ));
+        assert!(is_self_href(
+            "/dav/QuestionVault/MA/",
+            "/QuestionVault/MA",
+            "/dav/QuestionVault/MA"
+        ));
         assert!(!is_self_href(
             "/dav/QuestionVault/MA/questions",
             "/QuestionVault/MA",

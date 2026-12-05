@@ -1015,13 +1015,13 @@ body.qv-dragging * {
   -webkit-user-select: none !important;
 }
 
-/* v0.45.0 iPad 版：触屏（pointer: coarse）全局适配。
-   Tailwind v4 的间距/字号全部 rem 计价——把根字号从 16px 提到 18px（+12.5%），
-   所有按钮、行高、栏宽、圆角按比例放大，触控目标从 ~24px 提到 ~27px 起步，
-   无需逐个组件改类名。栏宽记忆值（px）不受影响，只影响 rem 部分。 */
+/* iPad 版（pointer: coarse）：默认紧凑 UI，尽量把空间留给题目内容。
+   Tailwind v4 的间距/字号全部 rem 计价，根字号保持桌面版的 16px（不再放大到 18px），
+   配合默认收纳的左侧导航（只显示图标）与章节抽屉，无需逐组件改类名。
+   栏宽记忆值（px）不受影响，只影响 rem 部分。 */
 @media (pointer: coarse) {
   html {
-    font-size: 18px;
+    font-size: 16px;
   }
   /* iPad 上禁用双击缩放带来的 300ms 点击延迟观感（Tauri WKWebView 默认已关，保险） */
   button,

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, type AssistantConfig, type DavTestResult, type LlmConfig, type OcrConfig, type OcrStatus, type WebDavConfig } from "../lib/api";
+import { api, type AppSettingsSyncOutcome, type AssistantConfig, type DavTestResult, type LlmConfig, type OcrConfig, type OcrStatus, type WebDavConfig } from "../lib/api";
 import { cancelSync, getSyncState, startSync, subscribeSync, type SyncJobState } from "../lib/syncJob";
 import { APP_VERSION } from "../lib/version";
 import {
@@ -86,6 +86,9 @@ export default function SettingsModal({
   /** v0.44.3 运行状态/进度/结果改由全局 syncJob store 共享（顶栏同步按钮同源） */
   const [sync, setSync] = useState<SyncJobState>(getSyncState);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  /** settings.json 显式拉取/上传（与题库同步分开） */
+  const [settingsSyncBusy, setSettingsSyncBusy] = useState<"pull" | "push" | null>(null);
+  const [settingsSyncMsg, setSettingsSyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
   /** v0.44.1 测试连接 + 全量校验 */
   const [testBusy, setTestBusy] = useState(false);
   const [testRes, setTestRes] = useState<DavTestResult | null>(null);
@@ -150,6 +153,56 @@ export default function SettingsModal({
       setTestBusy(false);
     }
   };
+
+  const applyPulledSettings = (next: AppSettingsSyncOutcome["settings"]) => {
+    if (next.llm) setLlm({ ...emptyLlm, ...next.llm });
+    if (next.assistant) setAssistant({ ...emptyAssistant, ...next.assistant });
+    if (next.ocr) setOcr({ ...emptyOcr, ...next.ocr });
+    if (next.webdav) setWebdav({ ...emptyWebdav, ...next.webdav });
+    setCustomSources(next.custom_sources ?? []);
+  };
+
+  /** 从 WebDAV 拉取 settings.json，覆盖本机（设备专属字段由后端保留） */
+  const doPullSettings = async () => {
+    if (
+      !window.confirm(
+        "从 WebDAV 拉取设置会覆盖本机当前的大模型、助手、OCR 云端配置和自定义来源，继续？",
+      )
+    ) {
+      return;
+    }
+    setSettingsSyncBusy("pull");
+    setSettingsSyncMsg(null);
+    try {
+      const r = await api.appSettingsPull(webdav);
+      applyPulledSettings(r.settings);
+      setSettingsSyncMsg({ ok: true, text: `已从 ${r.remote_path} 拉取并应用设置。` });
+      onSaved(r.emb_reset);
+    } catch (e) {
+      setSettingsSyncMsg({ ok: false, text: `拉取失败：${e}` });
+    } finally {
+      setSettingsSyncBusy(null);
+    }
+  };
+
+  /** 用当前表单设置覆盖 WebDAV 上的 settings.json */
+  const doPushSettings = async () => {
+    if (!window.confirm("上传会用当前设置覆盖 WebDAV 上现有的设置文件，继续？")) return;
+    setSettingsSyncBusy("push");
+    setSettingsSyncMsg(null);
+    try {
+      const r = await api.appSettingsPush({ llm, assistant, ocr, custom_sources: customSources, webdav });
+      setSettingsSyncMsg({ ok: true, text: `已上传到 ${r.remote_path}。` });
+      onSaved(r.emb_reset);
+    } catch (e) {
+      setSettingsSyncMsg({ ok: false, text: `上传失败：${e}` });
+    } finally {
+      setSettingsSyncBusy(null);
+    }
+  };
+
+  const webdavReady = !!webdav.server_url.trim() && !!webdav.username.trim() && !!webdav.password.trim();
+  const settingsSyncDisabled = !webdavReady || sync.running || settingsSyncBusy !== null;
 
   const test = async () => {
     setTesting(true);
@@ -496,7 +549,7 @@ export default function SettingsModal({
                   const next = { ...assistant, python_enabled: e.target.checked };
                   setAssistant(next);
                   void api
-                    .saveSettings({ llm, assistant: next, ocr, custom_sources: customSources })
+                    .saveSettings({ llm, assistant: next, ocr, custom_sources: customSources, webdav })
                     .then((embReset) => {
                       setPythonSaved(true);
                       setTimeout(() => setPythonSaved(false), 2500);
@@ -670,6 +723,7 @@ export default function SettingsModal({
                 </span>
               )}
             </div>
+
             <label className="flex items-center gap-2 text-xs cursor-pointer">
               <input
                 type="checkbox"
@@ -690,6 +744,7 @@ export default function SettingsModal({
               首次全量上传可能较大（题库含图片时几百 MB，注意服务商流量限制）。同步期间请勿同时编辑题目。
               策略：按修改时间新者胜；两端都改过的文件双份保留（远端副本存为 *.qvconflict-时间戳，本地副本在 .qb/conflicts/ 下）；
               删除不传播。`.qb/` 索引与锁文件不参与同步。每个题库同步为「远程目录」下的同名子文件夹（如 /QuestionVault/Test）；远程目录不要包含地址里的 /dav。
+              题库同步只处理题目文件，不会读取或改动 settings.json；应用设置请用下方「拉取/上传」按钮单独同步。
             </p>
             <div className="flex items-center gap-2 flex-wrap">
               <button
@@ -747,6 +802,35 @@ export default function SettingsModal({
               </div>
             )}
             {syncMsg && <p className="text-xs text-red-500">{syncMsg}</p>}
+
+            <div className="border-t border-stone-200 mt-3 pt-3 space-y-2">
+              <h4 className="text-sm text-stone-600 font-medium">应用设置同步（settings.json）</h4>
+              <p className="text-xs text-stone-400">
+                只同步大模型、助手、OCR 云端端点和 token、自定义来源。上传会把 API Key 与 OCR token
+                以明文写入 WebDAV；WebDAV 密码和本机 OCR 路径不会同步。题库同步不会自动改动设置。
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={doPullSettings}
+                  disabled={settingsSyncDisabled}
+                  className="px-3 py-1.5 rounded bg-blue-600 text-white text-xs hover:bg-blue-500 disabled:opacity-50"
+                >
+                  {settingsSyncBusy === "pull" ? "拉取中…" : "从 WebDAV 拉取设置"}
+                </button>
+                <button
+                  onClick={doPushSettings}
+                  disabled={settingsSyncDisabled}
+                  className="px-3 py-1.5 rounded border border-stone-300 text-xs hover:bg-stone-50 disabled:opacity-50"
+                >
+                  {settingsSyncBusy === "push" ? "上传中…" : "上传设置到 WebDAV"}
+                </button>
+              </div>
+              {settingsSyncMsg && (
+                <p className={`text-xs ${settingsSyncMsg.ok ? "text-emerald-600" : "text-red-500"}`}>
+                  {settingsSyncMsg.text}
+                </p>
+              )}
+            </div>
           </div>
         )}
 

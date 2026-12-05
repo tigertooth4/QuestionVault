@@ -5,7 +5,26 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.45.6
+## 当前版本：v0.45.9
+
+### v0.45.9（2026-12-05）公式环境渲染与待入库解析修复
+- **修复公式环境渲染**：单行 `$$...$$`（定界符与内容同行）被 remark-math 解析成行内数学，align/alignat/gather 等 display-only 环境报错——现归一化为块级公式，行内兜底强制按行间渲染；`flalign`/`eqnarray`/`multline` 映射到 KaTeX 支持的 `aligned`/`gathered`
+- **修复待入库编辑模式不显示知识点/关键词**：`parseQuestionDoc` 只接受缩进列表项，而题库渲染器写出的 YAML 列表项顶格（无缩进），导致解析结果恒为空
+- **同步页布局**：「应用设置同步（settings.json）」区块移到「立即同步」按钮之后，用分割线隔开，去掉灰色卡片底
+- 验证：`tsc`、react-markdown SSR 探针（含真实题库文件）通过
+
+### v0.45.8（2026-12-05）设置同步独立化与 iPad 紧凑 UI
+- **应用设置同步与题库同步分开**：题库同步不再自动读写 `settings.json`；设置 →「同步」新增显式「从 WebDAV 拉取设置」「上传设置到 WebDAV」两个按钮，覆盖式同步 LLM（含密钥）、助手、OCR 云端字段与自定义来源；WebDAV 凭据、本机 OCR 路径保留本机；embedding 配置变化自动清空旧向量
+- **iPad 默认紧凑 UI**：粗指针设备根字号 18px→16px，iPad 导航默认只显示图标（手动关过后尊重用户选择）
+- **LLM 请求重试**：`LlmClient::post` 对 429/5xx 增加 3 次重试（2s/4s 退避），减少批量结构化因瞬时故障走兜底丢元数据
+- 验证：`cargo check`、`tsc` 通过
+
+### v0.45.7（2026-12-04）公式渲染与 iPad 平台识别
+- **应用设置跨设备同步**：`<远程目录>/_qv_app/settings.json` 保存共享设置，题库同步前先拉取并按 `updated_at` 合并，再上传本地较新版本；API Key、embedding key、助手 key、OCR token 同步，WebDAV 凭据、本机 OCR 路径和设备开关保留本机
+- **OCR 公式规范化**：align/align*/alignat/gather/multline 等独立显示环境改用 `\[...\]`，不再用 `$$...$$` 包裹；全局删除不支持的 `\displaylimits`。视觉转写、Paddle 本地/云 OCR、结构化、LaTeX 导入和答案转写统一应用
+- **修复待入库列表公式退化为源码**：摘要截断旧逻辑只校验单个 `$`，截断点落在 `$$...$$` 内会留下未闭合定界符；现在正确识别 `$...$`、`$$...$$`、`\(...\)`、`\[...\]` 并在公式内部截断时回退到公式起点
+- **修复 iPad 被识别为桌面端**：iPadOS 默认使用 Macintosh UA，`isIOS()` 增加 `MacIntel + maxTouchPoints > 1` 判定；iPad 启动直接打开默认题库
+- 验证：OCR/答案/截断回归测试通过；`cargo check`、`tsc` 通过
 
 ### v0.45.6（2026-12-03）iPad 版：VaultPicker 一键创建
 - **iPad 专属欢迎页**：iOS 没有目录浏览 UI，「选择位置并创建」无意义——VaultPicker 在 iPad 上只显示一个「创建题库」按钮，一键打开应用容器默认题库（`Documents/QuestionVault`，已存在则直接打开），并注明「文件」App 中可见；桌面端按钮布局不变

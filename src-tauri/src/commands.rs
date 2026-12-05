@@ -15,7 +15,7 @@ use quizvault_core::{
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
@@ -23,13 +23,18 @@ use tauri::{AppHandle, Emitter, State};
 
 #[derive(serde::Serialize, Clone)]
 pub struct OpenResult {
+    pub name: String,
     pub path: String,
     pub stats: VaultStats,
 }
 
 #[tauri::command]
 pub fn list_vaults() -> Result<Vec<RegisteredVault>, String> {
-    vault::list_vaults().map_err(|e| format!("{e:#}"))
+    let mut vaults = vault::list_vaults().map_err(|e| format!("{e:#}"))?;
+    for v in &mut vaults {
+        v.last_updated = vault::vault_last_updated(Path::new(&v.path));
+    }
+    Ok(vaults)
 }
 
 #[tauri::command]
@@ -79,6 +84,74 @@ pub fn open_vault(state: State<'_, AppState>, path: String) -> Result<OpenResult
 
 /// v0.45.0 iPad 版：打开（必要时创建）应用容器 Documents/QuestionVault 默认题库。
 /// iOS 前端启动时自动调用；桌面无此命令（桌面走 VaultPicker 目录浏览）。
+/// iPad：按用户填写的名称在应用文档目录创建并打开题库。
+/// 名称同时是文件夹名与注册名；空名称、路径分隔符和同名目录一律拒绝。
+#[cfg(target_os = "ios")]
+#[tauri::command(async)]
+pub fn create_vault_in_documents_cmd(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<OpenResult, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("题库名称不能为空".into());
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains(':')
+    {
+        return Err("题库名称不能包含路径分隔符或冒号".into());
+    }
+    let docs = vault::default_vault_path()
+        .map_err(|e| format!("{e:#}"))?
+        .parent()
+        .ok_or("无法确定应用文档目录")?
+        .to_path_buf();
+    let root = docs.join(name);
+    if root.exists() {
+        return Err(format!("题库「{name}」已存在，请从最近使用的题库中打开或换一个名称"));
+    }
+    let v = Vault::create(&root).map_err(|e| format!("{e:#}"))?;
+    vault::register_vault(name, &v.root).map_err(|e| format!("{e:#}"))?;
+    let path = v.root.to_string_lossy().to_string();
+    vault::touch_vault(&path).map_err(|e| format!("{e:#}"))?;
+    open_vault_inner(&state, &v, &path)
+}
+
+/// iPad：启动时打开最近使用/更新的已注册题库；没有可用题库返回 None（停在选择页）。
+#[cfg(target_os = "ios")]
+#[tauri::command(async)]
+pub fn open_last_vault_cmd(state: State<'_, AppState>) -> Result<Option<OpenResult>, String> {
+    let vaults = vault::list_vaults().map_err(|e| format!("{e:#}"))?;
+    let picked = vaults
+        .into_iter()
+        .filter(|v| Path::new(&v.path).join("questions").is_dir())
+        .max_by(|a, b| {
+            let ka = (
+                a.last_opened.clone().unwrap_or_default(),
+                vault::vault_last_updated(Path::new(&a.path)).unwrap_or_default(),
+            );
+            let kb = (
+                b.last_opened.clone().unwrap_or_default(),
+                vault::vault_last_updated(Path::new(&b.path)).unwrap_or_default(),
+            );
+            ka.cmp(&kb)
+        });
+    let Some(reg) = picked else {
+        // 兼容旧版本：默认题库存在但注册表为空时，仍自动打开。
+        let root = vault::default_vault_path().map_err(|e| format!("{e:#}"))?;
+        if !root.join("questions").is_dir() {
+            return Ok(None);
+        }
+        let v = Vault::open(&root).map_err(|e| format!("{e:#}"))?;
+        vault::register_vault("默认题库（iPad）", &root).map_err(|e| format!("{e:#}"))?;
+        let path = root.to_string_lossy().to_string();
+        vault::touch_vault(&path).map_err(|e| format!("{e:#}"))?;
+        return open_vault_inner(&state, &v, &path).map(Some);
+    };
+    let v = Vault::open(Path::new(&reg.path)).map_err(|e| format!("{e:#}"))?;
+    vault::touch_vault(&reg.path).map_err(|e| format!("{e:#}"))?;
+    open_vault_inner(&state, &v, &reg.path).map(Some)
+}
+
 #[cfg(target_os = "ios")]
 #[tauri::command(async)]
 pub fn open_default_vault_cmd(state: State<'_, AppState>) -> Result<OpenResult, String> {
@@ -122,7 +195,17 @@ fn open_vault_inner(state: &State<AppState>, v: &Vault, path: &str) -> Result<Op
         _lock: lock,
         db,
     });
+    let name = vault::list_vaults()
+        .ok()
+        .and_then(|vs| vs.into_iter().find(|v| v.path == path).map(|v| v.name))
+        .unwrap_or_else(|| {
+            Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.to_string())
+        });
     Ok(OpenResult {
+        name,
         path: path.into(),
         stats,
     })
@@ -1896,6 +1979,8 @@ pub fn sync_start_cmd(
                 json!({ "phase": "限流等待", "done": done, "total": total, "path": msg }),
             );
         });
+        // 题库同步只处理题目文件；应用设置由设置页的「拉取/上传」按钮显式同步，
+        // 不再随题库同步自动改动 settings.json。
         // 手动同步不设补传上限；max_heal 只约束下面的每日自动校验
         let outcome = qsync::run_sync(
             &root,
@@ -2003,6 +2088,106 @@ pub fn sync_status_cmd(state: State<'_, AppState>) -> Result<qsync::SyncStatusRe
         (open.vault.root.clone(), cfg)
     };
     Ok(qsync::sync_status(&root, &cfg))
+}
+
+/// 应用设置同步的结果：返回合并/上传后的完整设置，供设置页立即刷新表单。
+#[derive(serde::Serialize)]
+pub struct AppSettingsSyncOutcome {
+    pub settings: AppSettings,
+    pub action: String,
+    pub remote_path: String,
+    pub updated_at: i64,
+    pub emb_reset: bool,
+}
+
+fn require_webdav(cfg: Option<WebDavConfig>) -> Result<WebDavConfig, String> {
+    let cfg = cfg
+        .filter(|w| !w.server_url.trim().is_empty())
+        .ok_or("请先在设置的「同步」标签页填写 WebDAV 服务器")?;
+    if cfg.username.trim().is_empty() || cfg.password.trim().is_empty() {
+        return Err("请填写 WebDAV 用户名和密码（应用密码）".into());
+    }
+    Ok(cfg)
+}
+
+/// embedding 配置的有效三元组（留空字段回落通用配置），用于判断旧相似索引是否失效。
+fn embed_cfg_key(llm: &Option<LlmConfig>) -> (String, String, String) {
+    llm.as_ref()
+        .map(|l| {
+            (
+                l.embedding_model.clone().unwrap_or_default(),
+                l.embedding_base_url
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| l.base_url.clone()),
+                l.embedding_api_key
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| l.api_key.clone()),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// embedding 配置变化时清空旧向量（新旧向量不同分布，混用会让相似度悄悄失真）。
+fn clear_embeddings_if_needed(state: &AppState, old: &AppSettings, new: &AppSettings) -> bool {
+    if embed_cfg_key(&old.llm) == embed_cfg_key(&new.llm) {
+        return false;
+    }
+    if let Ok(guard) = state.current.lock() {
+        if let Some(open) = guard.as_ref() {
+            let _ = IndexDb::open(&open.vault.index_path()).and_then(|db| db.clear_embeddings());
+        }
+    }
+    true
+}
+
+/// 从 WebDAV 拉取应用设置并覆盖本机；设备专属字段（WebDAV 凭据、本地 OCR 路径等）保留。
+#[tauri::command(async)]
+pub fn app_settings_pull_cmd(
+    state: State<'_, AppState>,
+    cfg: WebDavConfig,
+) -> Result<AppSettingsSyncOutcome, String> {
+    let cfg = require_webdav(Some(cfg))?;
+    let old = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let mut next = old.clone();
+    // 表单里刚填的 WebDAV 凭据要随本次落盘保留，不被旧配置覆盖。
+    next.webdav = Some(cfg.clone());
+    let cancel = AtomicBool::new(false);
+    let report =
+        qsync::pull_app_settings(&cfg, &mut next, &cancel).map_err(|e| format!("{e:#}"))?;
+    let emb_reset = clear_embeddings_if_needed(&state, &old, &next);
+    *state.settings.lock().map_err(|e| e.to_string())? = next.clone();
+    Ok(AppSettingsSyncOutcome {
+        settings: next,
+        action: report.action,
+        remote_path: report.remote_path,
+        updated_at: report.remote_updated_at,
+        emb_reset,
+    })
+}
+
+/// 把当前设置（设置页表单值）保存到本机并上传覆盖 WebDAV 远端文件。
+#[tauri::command(async)]
+pub fn app_settings_push_cmd(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettingsSyncOutcome, String> {
+    let cfg = require_webdav(settings.webdav.clone())?;
+    let old = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    vault::save_settings(&settings).map_err(|e| format!("{e:#}"))?;
+    let emb_reset = clear_embeddings_if_needed(&state, &old, &settings);
+    *state.settings.lock().map_err(|e| e.to_string())? = settings.clone();
+    let cancel = AtomicBool::new(false);
+    let report =
+        qsync::push_app_settings(&cfg, &settings, &cancel).map_err(|e| format!("{e:#}"))?;
+    Ok(AppSettingsSyncOutcome {
+        settings,
+        action: report.action,
+        remote_path: report.remote_path,
+        updated_at: report.remote_updated_at,
+        emb_reset,
+    })
 }
 
 // ---------- 智能助手（v0.32.0 一期：只读 agent 循环） ----------
@@ -2595,22 +2780,7 @@ pub fn get_settings(state: State<AppState>) -> AppSettings {
 #[tauri::command]
 pub fn save_settings(state: State<AppState>, settings: AppSettings) -> Result<bool, String> {
     let old = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let emb_key = |c: &Option<LlmConfig>| {
-        c.as_ref().map(|l| {
-            (
-                l.embedding_model.clone().unwrap_or_default(),
-                l.embedding_base_url
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| l.base_url.clone()),
-                l.embedding_api_key
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| l.api_key.clone()),
-            )
-        })
-    };
-    let emb_changed = emb_key(&old.llm) != emb_key(&settings.llm);
+    let emb_changed = embed_cfg_key(&old.llm) != embed_cfg_key(&settings.llm);
     vault::save_settings(&settings).map_err(|e| format!("{e:#}"))?;
     if emb_changed {
         let guard = state.current.lock().map_err(|e| e.to_string())?;

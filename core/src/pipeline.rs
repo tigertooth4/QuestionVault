@@ -181,6 +181,7 @@ const STRUCTURE_PROMPT: &str = r#"请把下面的试题转写整理为题仓结�
   "figure_bbox": [<若 body_markdown 含 [FIGURE]，给出该图在页面图像中的区域 [x1, y1, x2, y2]（相对坐标 0-1，左上为原点，x 向右 y 向下）；无图、找不到或不确定则为 null>]
 }
 注意：body_markdown 中不要包含答案；答案单独放入 answer_markdown。同一文档里相同层级的中文名必须一致。
+公式格式：行内用 $...$；普通行间公式用 $$...$$；align/align*/alignat/gather/multline 等独立显示环境必须用 \[...\] 包裹，禁止用 $$...$$ 包裹；删除 \displaylimits。
 关键：body_markdown 必须逐字完整包含转写的全部题目内容（含所有小问 (1)(2)…），不得概括、缩写、省略，也不得自行编写「待补充」「原题略」之类的占位文字；转写里有什么就保留什么。"#;
 
 /// 章节白名单提示段：导入整本书时先登记目录，AI 只能把题目归入这些既有章节。
@@ -565,10 +566,11 @@ pub fn run_import(
 
         let id = new_question_id();
         // 去掉题目前导的原始序号（题号由题库/组卷统一生成）
-        let mut body =
-            strip_leading_score(strip_leading_number(draft.body_markdown.trim())).to_string();
+        let mut body = crate::ocr::normalize_ocr_math(&strip_leading_score(strip_leading_number(
+            draft.body_markdown.trim(),
+        )));
         // 只对原文已含答案的题目转写答案；原文无答案的题目留空，不自动生成。
-        let answer = draft.answer_markdown.trim().to_string();
+        let answer = crate::ocr::normalize_ocr_math(draft.answer_markdown.trim());
         let answer_ai_flag = !draft.answer_from_source && !answer.is_empty();
         if !body.contains("[FIGURE]") && seg.has_figure {
             body.push_str("\n\n[FIGURE]");
@@ -2082,6 +2084,7 @@ const LATEX_STRUCTURE_PROMPT: &str = r#"请把下面的 LaTeX 题目整理为题
   "score": <分值，无法判断则 null>
 }
 注意：body_markdown 不要包含答案；只输出 JSON。同一文档里相同层级的中文名必须一致。
+公式格式：行内用 $...$；普通行间公式用 $$...$$；align/align*/alignat/gather/multline 等独立显示环境必须用 \[...\] 包裹，禁止用 $$...$$ 包裹；删除 \displaylimits。
 关键：body_markdown 必须完整包含题目源文的全部内容（含所有小问），不得概括或省略。"#;
 
 /// 按行切分大源码为不超过 max_chars 的块（模型上下文限制）。
@@ -2277,10 +2280,11 @@ pub fn run_latex_import(
 
         let id = new_question_id();
         // 去掉题目前导的原始序号（题号由题库/组卷统一生成）
-        let mut body =
-            strip_leading_score(strip_leading_number(draft.body_markdown.trim())).to_string();
+        let mut body = crate::ocr::normalize_ocr_math(&strip_leading_score(strip_leading_number(
+            draft.body_markdown.trim(),
+        )));
         // 只对原文已含答案的题目转写答案；原文无答案的题目留空，不自动生成。
-        let answer = draft.answer_markdown.trim().to_string();
+        let answer = crate::ocr::normalize_ocr_math(draft.answer_markdown.trim());
         let answer_ai_flag = !draft.answer_from_source && !answer.is_empty();
         let has_tikz = body.contains("```tikz") || seg.text.contains("tikzpicture");
         if seg.has_figure && !body.contains("[FIGURE]") {
@@ -2369,23 +2373,92 @@ pub struct InboxItem {
 /// 把最后一个未配对 `$` 连同其半截公式一并丢弃——否则 remark-math 配对失败，
 /// 整段公式在列表里退化成红色/原始文本。
 pub fn truncate_math_safe(text: &str, max_chars: usize) -> String {
-    let mut t: String = text.chars().take(max_chars).collect();
-    if t.matches('$').count() % 2 == 1 {
-        let mut seen = 0;
-        let mut cut_byte = None;
-        for (bi, ch) in t.char_indices() {
-            if ch == '$' {
-                if seen % 2 == 0 {
-                    cut_byte = Some(bi);
-                }
-                seen += 1;
-            }
-        }
-        if let Some(bi) = cut_byte {
-            t.truncate(bi);
-        }
+    #[derive(Clone, Copy)]
+    enum Mode {
+        InlineDollar,
+        DisplayDollar,
+        Bracket,
+        Paren,
     }
-    t
+
+    fn escaped(s: &str, idx: usize) -> bool {
+        let bytes = s.as_bytes();
+        let mut n = 0;
+        let mut j = idx;
+        while j > 0 && bytes[j - 1] == b'\\' {
+            n += 1;
+            j -= 1;
+        }
+        n % 2 == 1
+    }
+
+    let end = text
+        .char_indices()
+        .nth(max_chars)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len());
+    let prefix = &text[..end];
+    let mut open: Option<(Mode, usize)> = None;
+    let mut i = 0;
+    while i < prefix.len() {
+        let rest = &prefix[i..];
+        let step = match open {
+            Some((Mode::DisplayDollar, _)) => {
+                if rest.starts_with("$$") {
+                    open = None;
+                    2
+                } else {
+                    rest.chars().next().map(char::len_utf8).unwrap_or(1)
+                }
+            }
+            Some((Mode::Bracket, _)) => {
+                if rest.starts_with("\\]") {
+                    open = None;
+                    2
+                } else {
+                    rest.chars().next().map(char::len_utf8).unwrap_or(1)
+                }
+            }
+            Some((Mode::Paren, _)) => {
+                if rest.starts_with("\\)") {
+                    open = None;
+                    2
+                } else {
+                    rest.chars().next().map(char::len_utf8).unwrap_or(1)
+                }
+            }
+            Some((Mode::InlineDollar, _)) => {
+                if rest.starts_with('$') && !escaped(prefix, i) {
+                    open = None;
+                    1
+                } else {
+                    rest.chars().next().map(char::len_utf8).unwrap_or(1)
+                }
+            }
+            None => {
+                if rest.starts_with("$$") {
+                    open = Some((Mode::DisplayDollar, i));
+                    2
+                } else if rest.starts_with("\\[") {
+                    open = Some((Mode::Bracket, i));
+                    2
+                } else if rest.starts_with("\\(") {
+                    open = Some((Mode::Paren, i));
+                    2
+                } else if rest.starts_with('$') && !escaped(prefix, i) {
+                    open = Some((Mode::InlineDollar, i));
+                    1
+                } else {
+                    rest.chars().next().map(char::len_utf8).unwrap_or(1)
+                }
+            }
+        };
+        i += step;
+    }
+    match open {
+        Some((_, start)) => prefix[..start].trim_end().to_string(),
+        None => prefix.to_string(),
+    }
 }
 
 pub fn list_inbox(vault: &Vault) -> Result<Vec<InboxItem>> {
@@ -2760,6 +2833,14 @@ mod tests {
         assert!(parse_page_ranges("abc").is_err());
         assert!(parse_page_ranges("0").is_err());
         assert!(parse_page_ranges("12-5").is_err());
+    }
+
+    #[test]
+    fn truncate_math_safe_cuts_unclosed_math() {
+        assert_eq!(truncate_math_safe("前$$abcdefghij$$后", 8), "前");
+        assert_eq!(truncate_math_safe("前$x^2$后", 4), "前");
+        assert_eq!(truncate_math_safe("前\\[x^2\\]后", 5), "前");
+        assert_eq!(truncate_math_safe("前$$x^2$$后", 20), "前$$x^2$$后");
     }
 
     #[test]

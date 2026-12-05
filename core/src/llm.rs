@@ -112,20 +112,32 @@ impl LlmClient {
     }
 
     fn post(&self, endpoint: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
-        let resp = self
-            .client
-            .post(self.url(endpoint))
-            .bearer_auth(&self.cfg.api_key)
-            .json(body)
-            .send()
-            .context("LLM 请求发送失败（检查网络与 base_url）")?;
-        let status = resp.status();
-        let text = resp.text()?;
-        if !status.is_success() {
-            let preview: String = text.chars().take(500).collect();
-            bail!("LLM 接口返回 {status}（{}）: {preview}", self.url(endpoint));
+        // 导入时逐题结构化是短时间连续请求：429/5xx 若直接失败，整题会退回
+        // 「原始转写无元数据」兜底（批量导入里曾因此丢掉 2/3 题目的章节与题型）。
+        // 与流式助手保持一致：最多 3 次，退避 2s/4s。
+        const MAX_ATTEMPTS: u32 = 3;
+        for attempt in 1..=MAX_ATTEMPTS {
+            let resp = self
+                .client
+                .post(self.url(endpoint))
+                .bearer_auth(&self.cfg.api_key)
+                .json(body)
+                .send()
+                .context("LLM 请求发送失败（检查网络与 base_url）")?;
+            let status = resp.status();
+            let text = resp.text()?;
+            if status.is_success() {
+                return serde_json::from_str(&text).context("LLM 接口返回非 JSON");
+            }
+            let retryable =
+                status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.as_u16() >= 500;
+            if !retryable || attempt == MAX_ATTEMPTS {
+                let preview: String = text.chars().take(500).collect();
+                bail!("LLM 接口返回 {status}（{}）: {preview}", self.url(endpoint));
+            }
+            std::thread::sleep(Duration::from_secs(2 * attempt as u64));
         }
-        Ok(serde_json::from_str(&text).context("LLM 接口返回非 JSON")?)
+        unreachable!("LLM 重试循环必然返回")
     }
 
     /// embedding 请求：独立的接口地址/key（未配置时回落到通用设置）。

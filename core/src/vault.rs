@@ -399,6 +399,32 @@ pub struct RegisteredVault {
     pub name: String,
     pub path: String,
     pub last_opened: Option<String>,
+    /// 题库 questions/ 下最新文件修改时间（由 list_vaults 命令实时计算，不参与注册表持久化语义）。
+    #[serde(default)]
+    pub last_updated: Option<String>,
+}
+
+/// 题库最近更新时间：questions/ 下最新文件 mtime；空库回落到题库根目录 mtime。
+pub fn vault_last_updated(root: &Path) -> Option<String> {
+    let mut newest: Option<std::time::SystemTime> = None;
+    let questions = root.join("questions");
+    if questions.is_dir() {
+        for entry in WalkDir::new(&questions)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+        {
+            if let Ok(md) = entry.metadata() {
+                if let Ok(m) = md.modified() {
+                    newest = Some(newest.map_or(m, |n| n.max(m)));
+                }
+            }
+        }
+    }
+    let t = newest.or_else(|| fs::metadata(root).ok().and_then(|m| m.modified().ok()))?;
+    let dt: chrono::DateTime<chrono::Local> = t.into();
+    Some(dt.format("%Y-%m-%d %H:%M").to_string())
 }
 
 /// 平台配置目录根。iOS 上 dirs 无任何平台实现（返回 None），
@@ -441,13 +467,69 @@ pub fn default_vault_path() -> Result<PathBuf> {
     Ok(home.join("Documents").join("QuestionVault"))
 }
 
+/// 把包含 `/Documents/` 的绝对路径重定位到给定文档目录。
+/// iOS 应用容器 UUID 在重装后会变化，注册表里的旧绝对路径需要据此修复。
+#[cfg(any(target_os = "ios", test))]
+fn remap_path_in_documents(path: &str, documents: &Path) -> Option<PathBuf> {
+    const MARKER: &str = "/Documents/";
+    let idx = path.find(MARKER)?;
+    let rel = &path[idx + MARKER.len()..];
+    if rel.is_empty() {
+        return None;
+    }
+    let candidate = documents.join(rel);
+    if candidate.join("questions").is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn remap_registered_path(path: &str) -> Option<String> {
+    let home = std::env::home_dir().or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
+    remap_path_in_documents(path, &home.join("Documents"))
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 pub fn list_vaults() -> Result<Vec<RegisteredVault>> {
     let path = registry_path()?;
     if !path.exists() {
         return Ok(Vec::new());
     }
     let text = fs::read_to_string(&path)?;
-    Ok(serde_json::from_str(&text).unwrap_or_default())
+    let vaults: Vec<RegisteredVault> = serde_json::from_str(&text).unwrap_or_default();
+
+    #[cfg(target_os = "ios")]
+    let vaults = {
+        let mut changed = false;
+        let mut fixed: Vec<RegisteredVault> = Vec::with_capacity(vaults.len());
+        for mut v in vaults {
+            if let Some(p) = remap_registered_path(&v.path) {
+                if v.path != p {
+                    v.path = p;
+                    changed = true;
+                }
+            }
+            if let Some(existing) = fixed.iter_mut().find(|k| k.path == v.path) {
+                // 同一题库在多个旧容器里注册过多次，保留最近打开的那次。
+                changed = true;
+                if v.last_opened.as_deref().unwrap_or("")
+                    > existing.last_opened.as_deref().unwrap_or("")
+                {
+                    existing.last_opened = v.last_opened;
+                }
+            } else {
+                fixed.push(v);
+            }
+        }
+        if changed {
+            save_registry(&fixed)?;
+        }
+        fixed
+    };
+
+    Ok(vaults)
 }
 
 pub fn register_vault(name: &str, path: &Path) -> Result<()> {
@@ -458,6 +540,7 @@ pub fn register_vault(name: &str, path: &Path) -> Result<()> {
             name: name.into(),
             path: p,
             last_opened: None,
+            last_updated: None,
         });
         save_registry(&vaults)?;
     }
@@ -502,6 +585,157 @@ pub struct AppSettings {
     pub webdav: Option<crate::model::WebDavConfig>,
 }
 
+/// 可跨设备同步的设置视图：只含非秘密、非设备相关的字段。
+/// 本机完整配置仍存 settings.json；settings-sync.json 是供 WebDAV 上传的裁剪快照。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncableSettings {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<SyncableLlmConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<SyncableAssistantConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<SyncableOcrConfig>,
+    #[serde(default)]
+    pub custom_sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncableLlmConfig {
+    pub base_url: String,
+    /// 用户明确要求跨设备同步 API Key（方便免手抄）；文件权限收紧为 0600。
+    #[serde(default)]
+    pub api_key: String,
+    pub model: String,
+    pub vision_model: String,
+    #[serde(default)]
+    pub embedding_model: Option<String>,
+    #[serde(default)]
+    pub embedding_base_url: Option<String>,
+    #[serde(default)]
+    pub embedding_api_key: Option<String>,
+    #[serde(default)]
+    pub dedup_drop_threshold: Option<f64>,
+    #[serde(default)]
+    pub dedup_flag_threshold: Option<f64>,
+    #[serde(default)]
+    pub dedup_judge_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncableAssistantConfig {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub write_mode: Option<String>,
+    #[serde(default)]
+    pub write_threshold: Option<u32>,
+    #[serde(default)]
+    pub git_auto_commit: Option<bool>,
+}
+
+/// OCR 同步云端端点与 token；模式、本地 Python 路径、pipeline、服务地址和超时都跟设备走。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncableOcrConfig {
+    #[serde(default)]
+    pub cloud_api_url: Option<String>,
+    #[serde(default)]
+    pub cloud_token: Option<String>,
+}
+
+impl SyncableSettings {
+    pub fn from_settings(s: &AppSettings) -> Self {
+        let updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        Self::from_settings_at(s, updated_at)
+    }
+
+    fn from_settings_at(s: &AppSettings, updated_at: i64) -> Self {
+        Self {
+            schema_version: 1,
+            updated_at,
+            llm: s.llm.as_ref().map(|l| SyncableLlmConfig {
+                base_url: l.base_url.clone(),
+                api_key: l.api_key.clone(),
+                model: l.model.clone(),
+                vision_model: l.vision_model.clone(),
+                embedding_model: l.embedding_model.clone(),
+                embedding_base_url: l.embedding_base_url.clone(),
+                embedding_api_key: l.embedding_api_key.clone(),
+                dedup_drop_threshold: l.dedup_drop_threshold,
+                dedup_flag_threshold: l.dedup_flag_threshold,
+                dedup_judge_enabled: l.dedup_judge_enabled,
+            }),
+            assistant: s.assistant.as_ref().map(|a| SyncableAssistantConfig {
+                base_url: a.base_url.clone(),
+                api_key: a.api_key.clone(),
+                model: a.model.clone(),
+                write_mode: a.write_mode.clone(),
+                write_threshold: a.write_threshold,
+                git_auto_commit: a.git_auto_commit,
+            }),
+            ocr: s.ocr.as_ref().map(|o| SyncableOcrConfig {
+                cloud_api_url: o.cloud_api_url.clone(),
+                cloud_token: o.cloud_token.clone(),
+            }),
+            custom_sources: s.custom_sources.clone(),
+        }
+    }
+}
+
+/// 把远端共享设置合并进本机完整配置；只覆盖共享字段，保留 WebDAV 凭据、
+/// OCR 本机模式/pipeline/Python 路径/服务地址和助手 Python 开关。
+pub fn apply_syncable_settings(local: &mut AppSettings, remote: &SyncableSettings) {
+    if let Some(r) = &remote.llm {
+        let l = local.llm.get_or_insert_with(|| crate::model::LlmConfig {
+            base_url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            vision_model: String::new(),
+            embedding_model: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            dedup_drop_threshold: None,
+            dedup_flag_threshold: None,
+            dedup_judge_enabled: None,
+        });
+        l.base_url = r.base_url.clone();
+        l.api_key = r.api_key.clone();
+        l.model = r.model.clone();
+        l.vision_model = r.vision_model.clone();
+        l.embedding_model = r.embedding_model.clone();
+        l.embedding_base_url = r.embedding_base_url.clone();
+        l.embedding_api_key = r.embedding_api_key.clone();
+        l.dedup_drop_threshold = r.dedup_drop_threshold;
+        l.dedup_flag_threshold = r.dedup_flag_threshold;
+        l.dedup_judge_enabled = r.dedup_judge_enabled;
+    }
+    if let Some(r) = &remote.assistant {
+        let a = local.assistant.get_or_insert_with(Default::default);
+        a.base_url = r.base_url.clone();
+        a.api_key = r.api_key.clone();
+        a.model = r.model.clone();
+        a.write_mode = r.write_mode.clone();
+        a.write_threshold = r.write_threshold;
+        a.git_auto_commit = r.git_auto_commit;
+    }
+    if let Some(r) = &remote.ocr {
+        let o = local.ocr.get_or_insert_with(Default::default);
+        o.cloud_api_url = r.cloud_api_url.clone();
+        o.cloud_token = r.cloud_token.clone();
+    }
+    local.custom_sources = remote.custom_sources.clone();
+}
+
 /// v0.38.7 题库级配置（存 .qb/vault.json，不同步、可随手删——只是便利项）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VaultConfig {
@@ -543,16 +777,71 @@ pub fn settings_path() -> Result<PathBuf> {
     Ok(app_config_dir()?.join("settings.json"))
 }
 
+/// 可同步设置的本地快照（含共享 API Key/token，不含 WebDAV 凭据和设备相关路径）。
+pub fn sync_settings_path() -> Result<PathBuf> {
+    Ok(app_config_dir()?.join("settings-sync.json"))
+}
+
+pub fn load_sync_settings() -> Option<SyncableSettings> {
+    fs::read_to_string(sync_settings_path().ok()?)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
 pub fn load_settings() -> AppSettings {
-    settings_path()
+    let s = settings_path()
         .ok()
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // 旧版本首次升级时补生成裁剪快照；失败不阻塞应用启动，保存设置时会再写。
+    if sync_settings_path().map(|p| !p.exists()).unwrap_or(false) {
+        let _ = save_sync_settings(&s);
+    }
+    s
 }
 
 pub fn save_settings(s: &AppSettings) -> Result<()> {
-    fs::write(settings_path()?, serde_json::to_string_pretty(s)?)?;
+    let updated_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    save_settings_at(s, updated_at)
+}
+
+/// 下载远端设置后落盘：保留远端 updated_at，避免下次同步又反向上传形成回环。
+pub(crate) fn save_settings_at(s: &AppSettings, updated_at: i64) -> Result<()> {
+    let path = settings_path()?;
+    fs::write(&path, serde_json::to_string_pretty(s)?)?;
+    restrict_settings_permissions(&path)?;
+    save_sync_settings_at(s, updated_at)
+}
+
+fn save_sync_settings(s: &AppSettings) -> Result<()> {
+    let view = SyncableSettings::from_settings(s);
+    write_sync_snapshot(&view)
+}
+
+fn save_sync_settings_at(s: &AppSettings, updated_at: i64) -> Result<()> {
+    let view = SyncableSettings::from_settings_at(s, updated_at);
+    write_sync_snapshot(&view)
+}
+
+fn write_sync_snapshot(view: &SyncableSettings) -> Result<()> {
+    let path = sync_settings_path()?;
+    fs::write(&path, serde_json::to_string_pretty(view)?)?;
+    restrict_settings_permissions(&path)
+}
+
+#[cfg(unix)]
+fn restrict_settings_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_settings_permissions(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -560,6 +849,148 @@ pub fn save_settings(s: &AppSettings) -> Result<()> {
 mod tests {
     use super::*;
     use crate::SearchFilter;
+
+    #[test]
+    fn remap_path_in_documents_uses_current_container() {
+        let docs = tempfile::tempdir().unwrap();
+        let vault = docs.path().join("Test");
+        fs::create_dir_all(vault.join("questions")).unwrap();
+        let old = "/Users/x/Library/Developer/CoreSimulator/Devices/D/data/Containers/Data/Application/OLD/Documents/Test";
+        assert_eq!(remap_path_in_documents(old, docs.path()), Some(vault));
+    }
+
+    #[test]
+    fn remap_path_in_documents_rejects_missing_or_unrelated_paths() {
+        let docs = tempfile::tempdir().unwrap();
+        assert!(remap_path_in_documents("/old/Documents/Test", docs.path()).is_none());
+        assert!(remap_path_in_documents("/old/Test", docs.path()).is_none());
+        fs::create_dir_all(docs.path().join("Empty")).unwrap();
+        assert!(remap_path_in_documents("/old/Documents/Empty", docs.path()).is_none());
+    }
+
+    #[test]
+    fn syncable_settings_include_keys_but_omit_device_fields() {
+        let s: AppSettings = serde_json::from_value(serde_json::json!({
+            "llm": {
+                "base_url": "https://api.example/v1",
+                "api_key": "sk-secret",
+                "model": "gpt-4o",
+                "vision_model": "gpt-4o",
+                "embedding_model": "embed",
+                "embedding_base_url": null,
+                "embedding_api_key": "emb-secret"
+            },
+            "assistant": {
+                "base_url": "",
+                "api_key": "assistant-secret",
+                "model": "gpt-4o-mini",
+                "python_enabled": true
+            },
+            "ocr": {
+                "mode": "paddle",
+                "cloud_api_url": "https://cloud.example/jobs",
+                "cloud_token": "ocr-secret",
+                "pipeline": "PP-StructureV3",
+                "python_path": "/opt/python3",
+                "server_url": "http://127.0.0.1:9000"
+            },
+            "webdav": {
+                "server_url": "https://dav.example",
+                "username": "u",
+                "password": "dav-secret",
+                "remote_dir": "/QuestionVault"
+            },
+            "custom_sources": ["2024 期末"]
+        }))
+        .unwrap();
+        let view = SyncableSettings::from_settings(&s);
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("https://api.example/v1"));
+        assert!(json.contains("sk-secret"));
+        assert!(json.contains("emb-secret"));
+        assert!(json.contains("assistant-secret"));
+        assert!(json.contains("ocr-secret"));
+        assert!(json.contains("gpt-4o-mini"));
+        assert!(json.contains("https://cloud.example/jobs"));
+        assert!(json.contains("2024 期末"));
+        assert!(!json.contains("dav-secret"));
+        assert!(!json.contains("python_path"));
+        assert!(!json.contains("PP-StructureV3"));
+        assert!(!json.contains("webdav"));
+    }
+
+    #[test]
+    fn sync_snapshot_can_preserve_remote_timestamp() {
+        let view = SyncableSettings::from_settings_at(&AppSettings::default(), 12345);
+        assert_eq!(view.updated_at, 12345);
+    }
+
+    #[test]
+    fn apply_syncable_settings_preserves_device_fields() {
+        let mut local: AppSettings = serde_json::from_value(serde_json::json!({
+            "llm": {
+                "base_url": "https://old/v1", "api_key": "old-key", "model": "old",
+                "vision_model": "old-v", "embedding_model": null,
+                "embedding_base_url": null, "embedding_api_key": null
+            },
+            "assistant": {
+                "base_url": "", "api_key": "", "model": "",
+                "python_enabled": true
+            },
+            "ocr": {
+                "mode": "paddle", "cloud_api_url": "https://old-cloud",
+                "cloud_token": "old-token", "pipeline": "PP-StructureV3",
+                "python_path": "/opt/python3", "server_url": "http://127.0.0.1:9000",
+                "startup_timeout_secs": 600
+            },
+            "webdav": {
+                "server_url": "https://dav.example", "username": "u",
+                "password": "dav-secret", "remote_dir": "/QuestionVault"
+            },
+            "custom_sources": []
+        }))
+        .unwrap();
+        let remote: SyncableSettings = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "updated_at": 999,
+            "llm": {
+                "base_url": "https://new/v1", "api_key": "new-key", "model": "new",
+                "vision_model": "new-v", "embedding_model": "emb",
+                "embedding_base_url": null, "embedding_api_key": "emb-key",
+                "dedup_drop_threshold": 0.99, "dedup_flag_threshold": 0.8,
+                "dedup_judge_enabled": true
+            },
+            "assistant": {
+                "base_url": "https://asst/v1", "api_key": "asst-key",
+                "model": "asst", "write_mode": "yolo", "write_threshold": 3,
+                "git_auto_commit": true
+            },
+            "ocr": {
+                "cloud_api_url": "https://new-cloud",
+                "cloud_token": "new-token"
+            },
+            "custom_sources": ["2025 期末"]
+        }))
+        .unwrap();
+        apply_syncable_settings(&mut local, &remote);
+        let llm = local.llm.unwrap();
+        assert_eq!(llm.api_key, "new-key");
+        assert_eq!(llm.embedding_api_key.as_deref(), Some("emb-key"));
+        let assistant = local.assistant.unwrap();
+        assert_eq!(assistant.api_key, "asst-key");
+        assert_eq!(assistant.write_mode.as_deref(), Some("yolo"));
+        assert_eq!(assistant.python_enabled, Some(true), "设备开关应保留");
+        let ocr = local.ocr.unwrap();
+        assert_eq!(ocr.cloud_token.as_deref(), Some("new-token"));
+        assert_eq!(ocr.mode, "paddle", "本机 OCR 模式应保留");
+        assert_eq!(ocr.python_path.as_deref(), Some("/opt/python3"));
+        assert_eq!(
+            local.webdav.as_ref().unwrap().password,
+            "dav-secret",
+            "WebDAV 密码不得被远端覆盖"
+        );
+        assert_eq!(local.custom_sources, vec!["2025 期末"]);
+    }
 
     #[test]
     fn remember_custom_source_dedup_and_cap() {

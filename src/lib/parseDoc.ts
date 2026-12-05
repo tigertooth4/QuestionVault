@@ -3,7 +3,8 @@ import type { QuestionDoc } from "./api";
 /**
  * 轻量解析 question.md 文本（`---\n<yaml>\n---\n\n<body>`）。
  * 供只读预览用（待入库队列、题库详情 embedded 模式）：支持标量字段与
- * `key:` 后跟缩进 `- 项` 的列表字段（knowledge / keywords），
+ * `key:` 后跟 `- 项` 的列表字段（knowledge / keywords；Rust render_question
+ * 写出的列表项顶格、无缩进，YAML 两种缩进都合法），
  * 解析不出时降级为「空 meta + 原文正文」，绝不丢内容。
  */
 export function parseQuestionDoc(text: string): QuestionDoc {
@@ -20,7 +21,7 @@ export function parseQuestionDoc(text: string): QuestionDoc {
   let curList: string | null = null;
   for (const line of lines) {
     const lm = line.match(/^(\s*)-\s+(.*)$/);
-    if (lm && curList && lm[1].length > 0) {
+    if (lm && curList) {
       lists[curList].push(lm[2].trim().replace(/^["']|["']$/g, ""));
       continue;
     }

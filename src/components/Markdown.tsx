@@ -126,7 +126,11 @@ function countSingleDollars(line: string): number {
 export function normalizeTexDelimiters(body: string): string {
   const s0 = body
     .replace(/\\\[([\s\S]*?)\\\]/g, (_, inner: string) => `$$\n${inner.trim()}\n$$`)
-    .replace(/\\\(([\s\S]*?)\\\)/g, (_, inner: string) => `$${inner}$`);
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_, inner: string) => `$${inner}$`)
+    // OCR 常把 $$...$$ 写在同一行（定界符与内容同行）。remark-math 会把这种
+    // $$...$$ 解析成行内数学，align/gather 等显示环境在行内模式直接报错；
+    // 摊成块级形式（$$ 独占一行）保证按行间公式解析与渲染。
+    .replace(/\$\$([^\n$]+?)\$\$/g, (_, inner: string) => `\n$$\n${inner.trim()}\n$$\n`);
 
   // v0.26.9 OCR/AI 转写常把同一行内公式拆到相邻两行（remark-math 对跨行 $ 配对
   // 直接失败，整段退回原始文本），这里按行拼回。v0.27.0 重写为行级逻辑：旧正则
@@ -312,13 +316,18 @@ function bareTexRenders(tex: string): boolean {
  *    公式内部混入第二段命令的修复）。
  */
 export function fixMathNodeValue(v: string): string {
+  // align/gather 等显示环境只能在 display 模式渲染；只试 inline 会把本可渲染的
+  // 公式误判为"坏公式"进入下面的修复分支，反而改坏内容。
   const render = (s: string) => {
-    try {
-      katex.renderToString(s, { throwOnError: true });
-      return true;
-    } catch {
-      return false;
+    for (const displayMode of [false, true]) {
+      try {
+        katex.renderToString(s, { throwOnError: true, displayMode });
+        return true;
+      } catch {
+        // 尝试下一模式
+      }
     }
+    return false;
   };
   if (render(v)) return v;
 
@@ -370,12 +379,15 @@ export function fixMathNodeValue(v: string): string {
  */
 export function fixTexFormula(tex: string): string | null {
   const render = (s: string) => {
-    try {
-      katex.renderToString(s, { throwOnError: true });
-      return true;
-    } catch {
-      return false;
+    for (const displayMode of [false, true]) {
+      try {
+        katex.renderToString(s, { throwOnError: true, displayMode });
+        return true;
+      } catch {
+        // 尝试下一模式
+      }
     }
+    return false;
   };
   if (render(tex)) return tex;
 
@@ -462,6 +474,32 @@ export function loosenArrayRows(tex: string): string {
 }
 
 /**
+ * KaTeX 0.19 不支持的 amsmath 显示环境映射到等效环境（否则整段红字报
+ * "No such environment"）：flalign、eqnarray → aligned；multline → gathered。
+ * align、alignat、gather 系列本身受支持，仅在行内模式受限（见 rehypeKatexQv）。
+ */
+const TEX_ENV_ALIASES: Record<string, string> = {
+  flalign: "aligned",
+  "flalign*": "aligned",
+  eqnarray: "aligned",
+  "eqnarray*": "aligned",
+  multline: "gathered",
+  "multline*": "gathered",
+};
+
+/** begin/end 成对改名，保持环境参数（如 alignat 的 {列数}）原样。 */
+export function mapTexEnvironments(tex: string): string {
+  return tex.replace(/\\(begin|end)\{([a-zA-Z*]+)\}/g, (all, cmd: string, env: string) => {
+    const alias = TEX_ENV_ALIASES[env];
+    return alias ? `\\${cmd}{${alias}}` : all;
+  });
+}
+
+/** 只能在 display 模式渲染的环境：被解析成行内数学时须强制按行间公式渲染。 */
+const DISPLAY_ONLY_ENV_RE =
+  /\\begin\{(align|align\*|alignat|alignat\*|gather|gather\*|flalign|flalign\*|eqnarray|eqnarray\*|multline|multline\*)\}/;
+
+/**
  * 数学符号渲染纠偏：
  * 1. KaTeX 0.19 的 \neq/\ne 在 HTML 分支是 \html@mathml{\not=}{…} 组合式实现
  *    （零宽 rlap 盒叠斜杠），该定位在 macOS WKWebView 上会失效、斜杠独立占宽
@@ -515,8 +553,8 @@ function remarkLoosenArrays() {
     visit(tree, ["math", "inlineMath"], (node) => {
       const n = node as { value?: string };
       if (typeof n.value === "string") {
-        // v0.26.12 先做内容修复（段内 $ 拆分、裸命令合并包裹），再做既有规范化
-        n.value = fixOcrMathOps(loosenArrayRows(fixMathNodeValue(n.value)));
+        // 先映射不支持的显示环境，再内容修复（段内 $ 拆分、裸命令合并包裹），最后既有规范化
+        n.value = fixOcrMathOps(loosenArrayRows(fixMathNodeValue(mapTexEnvironments(n.value))));
       }
     });
   };
@@ -606,7 +644,11 @@ export function rehypeKatexQv(options?: Record<string, unknown>) {
       }
       if (!parent) return;
 
-      const value = toText(scope, { whitespace: "pre" });
+      const raw = toText(scope, { whitespace: "pre" });
+      const value = mapTexEnvironments(raw);
+      // 同一行内的 $$...$$ 会被 remark-math 解析成行内数学；含 align/gather 等
+      // 只能在 display 模式渲染的环境时，强制按行间公式渲染，避免红字报错。
+      if (!displayMode && DISPLAY_ONLY_ENV_RE.test(value)) displayMode = true;
       let result: string;
       try {
         result = katex.renderToString(value, {

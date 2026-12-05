@@ -1,13 +1,14 @@
 {
   "name": "questionvault",
   "private": true,
-  "version": "0.45.6",
+  "version": "0.45.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "ios:ipad": "tauri ios dev iPad-QV"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",

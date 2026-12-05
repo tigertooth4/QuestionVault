@@ -19,7 +19,7 @@ use std::path::PathBuf;
 const GEN_PROMPT: &str = r#"你是大学数学/专业课的解题专家。给定一道题的题干（Markdown，可能含 LaTeX 公式），请独立求解并给出完整、规范的参考答案。
 
 要求：
-1. 答案用 Markdown 输出，数学公式用 $...$ / $$...$$ LaTeX 表示。
+1. 答案用 Markdown 输出，数学公式用 LaTeX：行内 $...$，普通行间公式 $$...$$；align/align*/alignat/gather/multline 等独立显示环境用 \[...\]，不要用 $$ 包裹；删除 \displaylimits。
 2. 解题步骤完整：写出关键推导、依据的定理/性质，最后明确给出结论。
 3. 只输出答案正文，不要输出题目复述、不要加「参考答案」之类标题、不要包裹 JSON 或代码块。
 4. 若题干信息不足以下定论，给出在常规教材约定下的合理解答并简述假设。"#;
@@ -27,15 +27,15 @@ const GEN_PROMPT: &str = r#"你是大学数学/专业课的解题专家。给定
 /// 文本答案（LaTeX/Markdown 代码）转写提示词。
 const TEXT_TRANSCRIBE_PROMPT: &str = r#"用户粘贴了一段参考答案的原始代码（可能是 LaTeX 片段、Markdown、或两者混排）。请把它转写为干净的 Markdown 参考答案：
 
-1. 数学公式保留 LaTeX，用 $...$（行内）和 $$...$$（独立行）。
+1. 数学公式保留 LaTeX：行内 $...$，普通行间公式 $$...$$；align/align*/alignat/gather/multline 等独立显示环境用 \[...\]，不要用 $$ 包裹；删除 \displaylimits。
 2. 去掉与解题无关的排版命令（如 \qquad 调整、颜色、字体命令），保留数学内容。
-3. 环境转换：align/gathered 等多行公式用 $$...$$ 内的 aligned 结构表达；enumerate/itemize 转为 Markdown 列表。
+3. enumerate/itemize 转为 Markdown 列表。
 4. 只输出转写后的 Markdown 答案正文，不要解释、不要包裹代码块。"#;
 
 /// 截图答案转写提示词（配合视觉模型）。
 const IMAGE_TRANSCRIBE_PROMPT: &str = r#"这是一张参考答案的截图（手写或印刷）。请把其中的答案内容完整转写为 Markdown：
 
-1. 数学公式用 $...$ / $$...$$ LaTeX 表示，逐字忠实转写，不要概括。
+1. 数学公式用 LaTeX：行内 $...$，普通行间公式 $$...$$；align/align*/alignat/gather/multline 等独立显示环境用 \[...\]，不要用 $$ 包裹；删除 \displaylimits。逐字忠实转写，不要概括。
 2. 保留解题步骤的结构（分步、编号小问对应清楚）。
 3. 图表若无法转写，用 [图] 占位并简述图中内容。
 4. 只输出转写后的 Markdown 答案正文，不要解释。"#;
@@ -84,7 +84,7 @@ fn clean_answer(raw: &str) -> Result<String> {
     if s.is_empty() {
         anyhow::bail!("模型未返回有效答案内容");
     }
-    Ok(s)
+    Ok(crate::ocr::normalize_ocr_math(&s))
 }
 
 pub struct AnswerGenReport {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type OpenResult, type RegisteredVault } from "../lib/api";
 import { isIOS } from "../lib/platform";
@@ -8,8 +8,27 @@ export default function VaultPicker({ onOpen }: { onOpen: (r: OpenResult) => voi
   const [vaults, setVaults] = useState<RegisteredVault[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [iosCreating, setIosCreating] = useState(false);
+  const [iosShowAll, setIosShowAll] = useState(false);
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);
+
+  /** iPad：按最近访问排序，同一题库名只保留一条。 */
+  const iosVaults = useMemo(() => {
+    const seen = new Set<string>();
+    return [...vaults]
+      .sort((a, b) => {
+        const ka = `${a.last_opened ?? ""} ${a.last_updated ?? ""}`;
+        const kb = `${b.last_opened ?? ""} ${b.last_updated ?? ""}`;
+        return kb.localeCompare(ka);
+      })
+      .filter((v) => {
+        const key = (v.name || v.path).trim().toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  }, [vaults]);
 
   const refresh = () => {
     api.listVaults().then(setVaults).catch((e) => setError(String(e)));
@@ -49,6 +68,20 @@ export default function VaultPicker({ onOpen }: { onOpen: (r: OpenResult) => voi
     }
   };
 
+  const createIOSVault = async () => {
+    const name = newName.trim();
+    if (!name) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onOpen(await api.createVaultInDocuments(name));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="min-h-full flex items-center justify-center p-8">
       <div className="w-[560px] bg-white rounded-xl shadow p-8">
@@ -60,29 +93,55 @@ export default function VaultPicker({ onOpen }: { onOpen: (r: OpenResult) => voi
         </p>
 
         {ios ? (
-          // v0.45.6 iPad 版：iOS 没有目录浏览 UI，「选择位置并创建」无意义——
-          // 一键打开应用容器默认题库（Documents/QuestionVault，已存在则直接打开）。
+          // iPad 与桌面版类似：两个主入口；创建表单按需展开。
           <div className="mb-4">
-            <button
-              onClick={async () => {
-                setBusy(true);
-                setError(null);
-                try {
-                  onOpen(await api.openDefaultVault());
-                } catch (e) {
-                  setError(String(e));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              disabled={busy}
-              className="px-4 py-2.5 rounded-lg bg-blue-600 text-white text-base font-medium hover:bg-blue-500 disabled:opacity-50 shadow-sm"
-            >
-              {busy ? "正在打开…" : "创建题库"}
-            </button>
-            <p className="text-xs text-stone-400 mt-2">
-              题库将建在应用文档目录（「文件」App → QuestionVault 中可见）
-            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  setIosCreating(false);
+                  setIosShowAll((v) => !v);
+                  setError(iosVaults.length === 0 ? "暂无已保存题库，请先创建新题库" : null);
+                }}
+                disabled={busy}
+                className="px-3 py-2 rounded-lg bg-blue-500 text-white text-sm font-medium hover:bg-blue-600 disabled:opacity-50 shadow-sm"
+              >
+                打开已有题库
+              </button>
+              <button
+                onClick={() => {
+                  setIosShowAll(false);
+                  setIosCreating((v) => !v);
+                }}
+                disabled={busy}
+                className="px-3 py-2 rounded border border-stone-300 text-sm hover:bg-stone-50"
+              >
+                {iosCreating ? "收起" : "创建新题库"}
+              </button>
+            </div>
+
+            {iosCreating && (
+              <div className="mt-3">
+                <input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !busy && newName.trim()) void createIOSVault();
+                  }}
+                  placeholder="题库名称（必填）"
+                  className="w-full px-3 py-2.5 mb-2 border border-stone-300 rounded-lg text-base bg-white"
+                />
+                <button
+                  onClick={createIOSVault}
+                  disabled={busy || !newName.trim()}
+                  className="px-4 py-2.5 rounded-lg bg-blue-600 text-white text-base font-medium hover:bg-blue-500 disabled:opacity-50 shadow-sm"
+                >
+                  {busy ? "正在创建…" : "创建题库"}
+                </button>
+                <p className="text-xs text-stone-400 mt-2">
+                  每个题库必须有一个名称；题库将建在应用文档目录（「文件」App → QuestionVault 中可见）
+                </p>
+              </div>
+            )}
           </div>
         ) : (
           <>
@@ -126,9 +185,11 @@ export default function VaultPicker({ onOpen }: { onOpen: (r: OpenResult) => voi
 
         {vaults.length > 0 && (
           <div>
-            <div className="text-xs text-stone-400 mb-2">最近使用的题库</div>
+            <div className="text-xs text-stone-400 mb-2">
+              {ios && iosShowAll ? "全部题库" : "最近使用的题库"}
+            </div>
             <div className="space-y-1">
-              {vaults.map((v) => (
+              {(ios ? (iosShowAll ? iosVaults : iosVaults.slice(0, 3)) : vaults).map((v) => (
                 <div
                   key={v.path}
                   className="flex items-center gap-2 px-3 py-2 rounded hover:bg-stone-50 group"
@@ -139,7 +200,13 @@ export default function VaultPicker({ onOpen }: { onOpen: (r: OpenResult) => voi
                     className="flex-1 text-left disabled:opacity-50"
                   >
                     <div className="text-sm font-medium">{v.name}</div>
-                    <div className="text-xs text-stone-400 truncate">{v.path}</div>
+                    {ios ? (
+                      <div className="text-xs text-stone-400">
+                        {v.last_updated ? `最近更新：${v.last_updated}` : "尚无题目"}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-stone-400 truncate">{v.path}</div>
+                    )}
                   </button>
                   <button
                     onClick={() => api.unregisterVault(v.path).then(refresh)}

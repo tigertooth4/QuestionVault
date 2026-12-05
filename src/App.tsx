@@ -90,6 +90,8 @@ export default function App() {
   }, []);
   /** 触屏下章节抽屉开合 */
   const [sideOpen, setSideOpen] = useState(false);
+  /** iPad：用户主动点「切换题库」后停在选择页，不被默认题库自动打开逻辑弹回 */
+  const [iosPickerForced, setIosPickerForced] = useState(false);
   /** v0.32.2 题库助手抽屉：右侧滑出，不占模块页；开状态记忆在 localStorage */
   const [assistantOpen, setAssistantOpen] = useState(() => localStorage.getItem("qv.assistantOpen") === "1");
   const toggleAssistant = () => {
@@ -433,6 +435,7 @@ export default function App() {
   }, [filter, open, doSearch]);
 
   const handleOpened = (r: OpenResult) => {
+    setIosPickerForced(false);
     setOpen(r);
     setStats(r.stats);
     setFilter(defaultFilter);
@@ -446,16 +449,19 @@ export default function App() {
   // v0.45.0 iPad 版：iOS 没有目录浏览 UI，启动/切回时自动打开应用容器默认题库
   const iosAutoOpenBusy = useRef(false);
   useEffect(() => {
-    if (open || !isIOS() || iosAutoOpenBusy.current) return;
+    if (open || !isIOS() || iosPickerForced || iosAutoOpenBusy.current) return;
     iosAutoOpenBusy.current = true;
-    api.openDefaultVault()
-      .then(handleOpened)
+    api.openLastVault()
+      .then((r) => {
+        if (r) handleOpened(r);
+        else iosAutoOpenBusy.current = false; // 尚无题库：停在选择页
+      })
       .catch((e) => {
         iosAutoOpenBusy.current = false; // 失败允许重试（如容器目录被占用）
-        setNotice(`打开默认题库失败：${e}`);
+        setNotice(`打开题库失败：${e}`);
         setTimeout(() => setNotice(null), 8000);
       });
-  }, [open]);
+  }, [open, iosPickerForced]);
 
   const rescan = async () => {
     setScanning(true);
@@ -627,7 +633,11 @@ export default function App() {
           </span>
           <span className="font-medium text-sm">QuestionVault 集题</span>
         </span>
-        <span className="text-xs text-stone-400 truncate" title={open.path}>{open.path}</span>
+        {isIOS() ? (
+          <span className="text-xs text-stone-400 truncate">{open.name}</span>
+        ) : (
+          <span className="text-xs text-stone-400 truncate" title={open.path}>{open.path}</span>
+        )}
         {notice && (
           <span className="text-xs text-amber-500 ml-2 flex items-center gap-2 min-w-0">
             <span className="truncate">{notice}</span>
@@ -761,7 +771,9 @@ export default function App() {
           onOpenSettings={() => setDialog("settings")}
           onSwitchVault={() =>
             api.closeVault().then(() => {
-              iosAutoOpenBusy.current = false; // v0.45.0 iPad：切回后允许再次自动打开默认题库
+              // iPad：主动切换题库时停在选择页；再次选中文库后 handleOpened 会清掉该标记。
+              setIosPickerForced(true);
+              iosAutoOpenBusy.current = false;
               setOpen(null);
             })
           }

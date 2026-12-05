@@ -4,6 +4,8 @@
  * 先选 Typora 主题，再在该主题下选配色。各配色尽量取自 Typora 原主题的真实色板；
  * 同时提供亮/暗两种配色的主题会多出一个「跟随系统」选项。 */
 
+import { isIOS } from "./platform";
+
 export type SchemeKind = "light" | "dark" | "system";
 
 export interface SchemeInfo {
@@ -214,7 +216,10 @@ export function setScheme(s: string) {
 }
 
 export function getCompactNav(): boolean {
-  return localStorage.getItem("qv.compactNav") === "1";
+  const saved = localStorage.getItem("qv.compactNav");
+  // iPad 默认紧凑（只显示图标），省出内容宽度；用户显式关过后尊重 "0"。
+  if (saved === null) return isIOS();
+  return saved === "1";
 }
 
 export function setCompactNav(v: boolean) {

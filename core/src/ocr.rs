@@ -18,10 +18,64 @@ pub struct VisionLlmTranscriber<'a> {
 const TRANSCRIBE_PROMPT: &str = "\
 请将这页试题图片忠实转写为 Markdown。要求：
 1. 文字逐字转写，不得臆造、不得省略；
-2. 数学公式用 LaTeX：行内 $...$，行间 $$...$$；
-3. 图形、表格、几何示意图处插入占位符 [FIGURE]，不要描述图形内容；
-4. 保留原有题号结构（如 \"3.\"、\"(2)\"、\"例 5\"）；
-5. 只输出 Markdown 正文，不要输出任何解释。";
+2. 数学公式用 LaTeX：行内 $...$，普通行间公式用 $$...$$；
+   含 \\begin{align}、\\begin{align*}、\\begin{alignat}、\\begin{gather}、\\begin{multline} 等
+   独立显示环境的公式，必须用 \\[ ... \\] 包裹，不要用 $$ ... $$；
+3. 删除渲染器不支持的 \\displaylimits；
+4. 图形、表格、几何示意图处插入占位符 [FIGURE]，不要描述图形内容；
+5. 保留原有题号结构（如 \"3.\"、\"(2)\"、\"例 5\"）；
+6. 只输出 Markdown 正文，不要输出任何解释。";
+
+/// 显示数学环境：这些环境本身已是独立公式，不能再被 $$...$$ 包一层。
+const DISPLAY_ENVS: &[&str] = &[
+    "align",
+    "align*",
+    "alignat",
+    "alignat*",
+    "gather",
+    "gather*",
+    "multline",
+    "multline*",
+    "flalign",
+    "flalign*",
+    "eqnarray",
+    "eqnarray*",
+];
+
+fn has_display_env(tex: &str) -> bool {
+    DISPLAY_ENVS
+        .iter()
+        .any(|env| tex.contains(&format!("\\begin{{{env}}}")))
+}
+
+/// OCR 公式规范化：显示环境改用 \[...\]，并去掉 KaTeX 不支持的 \displaylimits。
+pub fn normalize_ocr_math(md: &str) -> String {
+    let cleaned = md.replace("\\displaylimits", "");
+    let mut out = String::with_capacity(cleaned.len());
+    let mut rest = cleaned.as_str();
+    while let Some(start) = rest.find("$$") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("$$") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let inner = &after[..end];
+        if has_display_env(inner) {
+            out.push_str("\\[");
+            out.push_str(inner);
+            out.push_str("\\]");
+        } else {
+            out.push_str("$$");
+            out.push_str(inner);
+            out.push_str("$$");
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
 
 impl<'a> PageTranscriber for VisionLlmTranscriber<'a> {
     fn transcribe(&self, image_path: &Path) -> Result<String> {
@@ -30,7 +84,7 @@ impl<'a> PageTranscriber for VisionLlmTranscriber<'a> {
         let text = self
             .client
             .chat(&self.client.cfg.vision_model, &[msg], false)?;
-        Ok(text.trim().to_string())
+        Ok(normalize_ocr_math(text.trim()))
     }
 }
 
@@ -79,7 +133,9 @@ impl PageTranscriber for PaddleServerTranscriber {
         if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
             anyhow::bail!("PaddleOCR 服务错误：{err}");
         }
-        Ok(v["markdown"].as_str().unwrap_or("").trim().to_string())
+        Ok(normalize_ocr_math(
+            v["markdown"].as_str().unwrap_or("").trim(),
+        ))
     }
 }
 
@@ -282,13 +338,38 @@ impl PageTranscriber for PaddleCloudTranscriber {
         let job_id = self.submit_job(image_path)?;
         let jsonl_url = self.await_job(&job_id)?;
         let md = self.fetch_markdown(&jsonl_url)?;
-        Ok(figures_to_placeholders(&md).trim().to_string())
+        Ok(normalize_ocr_math(figures_to_placeholders(&md).trim()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_environments_use_bracket_delimiters() {
+        for env in [
+            "align", "align*", "alignat", "gather", "multline", "flalign",
+        ] {
+            let md = format!("$$\n\\begin{{{env}}}\na&=b\\\\\nc&=d\n\\end{{{env}}}\n$$");
+            let out = normalize_ocr_math(&md);
+            assert!(out.starts_with("\\["), "{env}: {out}");
+            assert!(out.ends_with("\\]"), "{env}: {out}");
+            assert!(!out.contains("$$"), "{env}: {out}");
+        }
+    }
+
+    #[test]
+    fn ordinary_display_math_is_preserved() {
+        let md = "设\n\n$$\nf(x)=x^2\n$$\n\n求导。";
+        assert_eq!(normalize_ocr_math(md), md);
+    }
+
+    #[test]
+    fn displaylimits_is_removed() {
+        let md = "\\[\\sum_{n=1}^{\\infty} a_n \\displaylimits\\]";
+        assert_eq!(normalize_ocr_math(md), "\\[\\sum_{n=1}^{\\infty} a_n \\]");
+    }
 
     #[test]
     fn placeholders_replace_local_and_url_images() {
