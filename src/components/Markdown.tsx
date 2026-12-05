@@ -125,7 +125,7 @@ function countSingleDollars(line: string): number {
 
 export function normalizeTexDelimiters(body: string): string {
   const s0 = body
-    .replace(/\\\[([\s\S]*?)\\\]/g, (_, inner: string) => `$$\n${inner.trim()}\n$$`)
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_, inner: string) => `\n$$\n${inner.trim()}\n$$\n`)
     .replace(/\\\(([\s\S]*?)\\\)/g, (_, inner: string) => `$${inner}$`)
     // OCR 常把 $$...$$ 写在同一行（定界符与内容同行）。remark-math 会把这种
     // $$...$$ 解析成行内数学，align/gather 等显示环境在行内模式直接报错；
