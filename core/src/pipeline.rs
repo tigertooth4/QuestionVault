@@ -1137,7 +1137,7 @@ fn strip_page_headers(text: &str) -> String {
 
 /// 模型是否把题目「概括丢了」：输出正文相对转写原文严重缩水，或出现了
 /// 模型自行编造的占位话术（真实转写里基本不会出现这些字样）。
-fn looks_compressed(seg_text: &str, body: &str) -> bool {
+fn looks_compressed(seg_text: &str, body: &str, answer: &str) -> bool {
     const PLACEHOLDER_WORDS: [&str; 4] = ["原题小问待补充", "小问待补充", "题目略", "内容略"];
     if PLACEHOLDER_WORDS.iter().any(|w| body.contains(w)) {
         return true;
@@ -1149,9 +1149,14 @@ fn looks_compressed(seg_text: &str, body: &str) -> bool {
     if src_n < 40 {
         return false; // 短题不做检查（正文本来就可能比转写短：去题号/分值等）
     }
-    let out_n = body.chars().filter(|c| !c.is_whitespace()).count();
-    // 阈值放宽到 1/4：转写里常含答案/解析，正文只含题干，天然比原文短；
-    // 这里只抓「概括成一句话、小问整段丢失」级别的严重缩水。
+    // 题干+答案合计比对：转写含长证明/解析时答案在 answer_markdown 里，
+    // 只比题干会把正确分离的长解答题误判为压缩。
+    let out_n = body
+        .chars()
+        .chain(answer.chars())
+        .filter(|c| !c.is_whitespace())
+        .count();
+    // 阈值放宽到 1/4：只抓「概括成一句话、小问整段丢失」级别的严重缩水。
     out_n * 4 < src_n
 }
 
@@ -1167,12 +1172,12 @@ fn structure_segment(
     let st = client.chat_json(model, msgs)?;
     let draft: StructuredQuestion = serde_json::from_value(unwrap_envelope(&st))
         .map_err(|_| anyhow::anyhow!("结构化输出格式不符"))?;
-    if !looks_compressed(seg_text, &draft.body_markdown) {
+    if !looks_compressed(seg_text, &draft.body_markdown, &draft.answer_markdown) {
         return Ok(draft);
     }
     // 重试：把警告附在用户消息末尾（vision 消息同样追加到文本部分）
     let mut retry_msgs: Vec<Message> = Vec::with_capacity(msgs.len());
-    let warn = "\n\n【警告】你上一次的 body_markdown 把题目内容概括丢失了（长度远小于原文，或含自行编造的占位文字）。body_markdown 必须逐字完整包含上面转写的全部题目内容（含所有小问），不得概括、缩写、省略、不得写任何占位文字。请重新输出完整 JSON。";
+    let warn = "\n\n【警告】你上一次的输出把题目内容概括丢失了（题干+答案合计长度远小于原文，或含自行编造的占位文字）。body_markdown 必须逐字完整包含转写的全部题目内容（含所有小问），原文已有的答案/证明逐字放入 answer_markdown，两者合计不得概括、缩写、省略，不得写任何占位文字。请重新输出完整 JSON。";
     for m in msgs {
         retry_msgs.push(Message::text(
             "user",
@@ -1182,7 +1187,7 @@ fn structure_segment(
     let st2 = client.chat_json(model, &retry_msgs)?;
     let draft2: StructuredQuestion = serde_json::from_value(unwrap_envelope(&st2))
         .map_err(|_| anyhow::anyhow!("重试的结构化输出格式不符"))?;
-    if looks_compressed(seg_text, &draft2.body_markdown) {
+    if looks_compressed(seg_text, &draft2.body_markdown, &draft2.answer_markdown) {
         anyhow::bail!("结构化输出仍不完整（疑似概括/丢失小问）");
     }
     Ok(draft2)
@@ -2925,20 +2930,28 @@ mod tests {
             "3. 求极限\n{}",
             "已知函数 f(x) 在 x=0 处连续且可导，讨论其性质。".repeat(20)
         );
-        assert!(looks_compressed(&long_seg, "求极限（略）"));
+        assert!(looks_compressed(&long_seg, "求极限（略）", ""));
         // 模型自编的占位话术
         assert!(looks_compressed(
             "3. 证明两个极限等式 (1)...(2)...",
-            "证明两个极限等式（含 (1)(2)）（原题小问待补充）"
+            "证明两个极限等式（含 (1)(2)）（原题小问待补充）",
+            ""
         ));
         // 完整正文不误伤
-        assert!(!looks_compressed(&long_seg, &long_seg));
+        assert!(!looks_compressed(&long_seg, &long_seg, ""));
         // 短题不检查
-        assert!(!looks_compressed("3. 求 1+1", "求 1+1"));
+        assert!(!looks_compressed("3. 求 1+1", "求 1+1", ""));
         // 转写含长答案、正文只有题干：保留 1/4 以上即不报警
         let with_answer = format!("{}解答：{}", "题目内容".repeat(30), "解析".repeat(60));
         let stem_only = "题目内容".repeat(30);
-        assert!(!looks_compressed(&with_answer, &stem_only));
+        assert!(!looks_compressed(&with_answer, &stem_only, ""));
+        // 长证明题：题干远短于转写 1/4，但证明完整放在 answer_markdown → 不报警
+        let proof_seg = format!("{}证明：{}", "题目内容".repeat(10), "证明步骤".repeat(80));
+        let stem = "题目内容".repeat(10);
+        let answer = "证明步骤".repeat(80);
+        assert!(!looks_compressed(&proof_seg, &stem, &answer));
+        // 题干与答案合计仍严重缩水 → 报警
+        assert!(looks_compressed(&proof_seg, &stem, "证毕"));
     }
 
     #[test]

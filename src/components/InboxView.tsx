@@ -161,6 +161,9 @@ export default function InboxView({
   const [simRunning, setSimRunning] = useState(false);
   const [simProg, setSimProg] = useState<{ done: number; total: number } | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
+  // 对比面板手动 LLM 终审：key 为库题 id，切换预览题时清空
+  const [judging, setJudging] = useState<string | null>(null);
+  const [judged, setJudged] = useState<Record<string, { relation: string; confidence: number } | { error: string }>>({});
   // 按相似度排序：none = 队列原顺序；desc = 最相似的在前；asc = 反过来
   /** v0.23.0 排序：导入时间（原队列序）/ 相似度 / 来源，方向可切。 */
   const [sortKey, setSortKey] = useState<"time" | "similarity" | "source">("time");
@@ -476,6 +479,8 @@ export default function InboxView({
     setPreview({ item, text: "加载中…", doc: null, similar: null, similarError: null });
     setEditing(false);
     setEditErr(null);
+    setJudging(null);
+    setJudged({});
     const key = item.question_id;
     // 读取 inbox 中的完整 question.md 并解析 frontmatter——预览渲染与题目详情一致：
     // 徽章栏（题型/章节/难度/来源/知识点）+ 题干/答案分段，不再整段原始 YAML
@@ -840,7 +845,9 @@ export default function InboxView({
                   {preview.similar && preview.similar.length === 0 && !preview.similarError && (
                     <div className="text-xs text-stone-400">未发现明显相似的题目</div>
                   )}
-                  {preview.similar?.map(({ hit, rec }) => (
+                  {preview.similar?.map(({ hit, rec }) => {
+                    const verdict = judged[hit.id];
+                    return (
                     <div key={hit.id} className="rounded-lg border border-stone-200 bg-white p-2.5">
                       <div className="flex items-center gap-2 text-xs mb-1">
                         <span
@@ -877,13 +884,40 @@ export default function InboxView({
                         )}
                         {!rec && <span className="text-stone-400">（该题已不存在或加载失败）</span>}
                       </div>
+                      <div className="flex items-center gap-2 text-[11px] text-stone-400 mb-1">
+                        <button
+                          className="px-2 py-1 rounded border border-stone-200 hover:bg-stone-50 disabled:opacity-50"
+                          disabled={judging !== null}
+                          onClick={async () => {
+                            setJudging(hit.id);
+                            try {
+                              const result = await api.judgeInboxSimilarity(
+                                preview.item.batch,
+                                preview.item.question_id,
+                                hit.id,
+                              );
+                              setJudged((d) => ({ ...d, [hit.id]: result }));
+                            } catch (e) {
+                              setJudged((d) => ({ ...d, [hit.id]: { error: String(e) } }));
+                            } finally {
+                              setJudging(null);
+                            }
+                          }}
+                        >
+                          {judging === hit.id ? "终审中…" : "LLM 终审"}
+                        </button>
+                        {verdict && ("error" in verdict
+                          ? <span className="text-red-500">{verdict.error}</span>
+                          : <span>终审：{{ same: "同题", variant: "变体", partial: "部分重合", related: "相关", different: "不同" }[verdict.relation] ?? verdict.relation}（置信度 {Math.round(verdict.confidence * 100)}%）</span>)}
+                      </div>
                       {rec && (
                         <div className="text-sm qv-md-lite">
                           <Markdown body={stemOf(rec.doc.body)} lite questionId={rec.doc.meta.id ?? null} />
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </div>

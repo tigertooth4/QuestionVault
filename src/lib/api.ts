@@ -485,6 +485,13 @@ export const api = {
     invoke<SimilarHit[]>("similar_questions_cmd", { id, n }),
   judgeSimilarity: (idA: string, idB: string) =>
     invoke<{ relation: string; confidence: number }>("similarity_judge_cmd", { idA, idB }),
+  /** 待入库题 vs 题库题的 LLM 终审（对比面板手动按钮） */
+  judgeInboxSimilarity: (batch: string, questionId: string, idB: string) =>
+    invoke<{ relation: string; confidence: number }>("inbox_similarity_judge_cmd", {
+      batch,
+      questionId,
+      idB,
+    }),
   /** 待确认队列单题的 Top-N 相似题（对比面板用，现场做 embedding） */
   inboxSimilarList: (batch: string, questionId: string, n: number) =>
     invoke<SimilarHit[]>("inbox_similar_list_cmd", { batch, questionId, n }),

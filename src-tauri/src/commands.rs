@@ -2608,6 +2608,37 @@ pub fn similarity_judge_cmd(
     pipeline::judge_similarity(&cfg, &a, &b).map_err(|e| format!("{e:#}"))
 }
 
+/// 待入库题 vs 题库题的 LLM 终审（对比面板手动按钮）：待入库题不在库中，
+/// 直接读 inbox 的 question.md 取正文，与库题正文一起交给 judge_similarity。
+#[tauri::command(async)]
+pub fn inbox_similarity_judge_cmd(
+    state: State<'_, AppState>,
+    batch: String,
+    question_id: String,
+    id_b: String,
+) -> Result<pipeline::SimilarityJudgeResult, String> {
+    let cfg = state.llm_cfg()?;
+    let (a, b) = state.with_vault(|v, db| {
+        let md = v
+            .inbox_dir()
+            .join(&batch)
+            .join(format!("q_{question_id}"))
+            .join("question.md");
+        let text =
+            fs::read_to_string(&md).map_err(|e| anyhow::anyhow!("读取待确认题目失败：{e}"))?;
+        let a = frontmatter::parse_question(&text)
+            .map(|d| d.body)
+            .unwrap_or(text);
+        let b = db
+            .get_question(&id_b)?
+            .ok_or_else(|| anyhow::anyhow!("题目不存在"))?
+            .doc
+            .body;
+        Ok::<_, anyhow::Error>((a, b))
+    })?;
+    pipeline::judge_similarity(&cfg, &a, &b).map_err(|e| format!("{e:#}"))
+}
+
 /// 待确认队列单题的 Top-N 相似题（对比面板用）：现场对待入库文本做 embedding，
 /// 与题库全量向量比对。embedding 接口不可用时返回错误，前端降级为「仅显示本题」。
 #[tauri::command(async)]
