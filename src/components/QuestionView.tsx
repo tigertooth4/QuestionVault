@@ -4,6 +4,7 @@ import { parseQuestionDoc, splitStemAnswer } from "../lib/parseDoc";
 import Markdown from "./Markdown";
 import ConfirmDialog from "./ConfirmDialog";
 import Qid from "./Qid";
+import { IconCopy, IconEdit, IconTrash, IconWand } from "./icons";
 
 export default function QuestionView({
   id,
@@ -34,6 +35,8 @@ export default function QuestionView({
   const [judged, setJudged] = useState<Record<string, { relation: string; confidence: number } | { error: string }>>({});
   /** 删除需经应用内确认（window.confirm 在 Tauri WKWebView 不弹窗） */
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [generatingAnswer, setGeneratingAnswer] = useState(false);
+  const [answerError, setAnswerError] = useState<string | null>(null);
 
   useEffect(() => {
     setRecord(null);
@@ -168,7 +171,7 @@ export default function QuestionView({
 
   /** 元信息徽章栏（题干区顶部）：固定两排网格——属性各就各位，不再依次往下排。
       第一排：编号 | 题型 | 章节 | 难度 | 分值 | 来源 | AI 答案 | 收录日期
-      第二排：知识点标签 | …（右侧操作按钮） */
+      第二排：知识点标签；第三排：题目操作按钮 */
   const metaBar = (
     <div className="mb-5 text-xs space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -224,31 +227,52 @@ export default function QuestionView({
             ))}
           </>
         )}
-        <span className="ml-auto flex gap-1.5">
-          {!embedded && (
-            <>
-              <button
-                onClick={findSimilar}
-                className="px-2.5 py-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 shadow-sm"
-              >
-                相似题
-              </button>
-              <button
-                onClick={() => record && onRequestEdit?.(record.doc)}
-                className="px-2.5 py-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 shadow-sm"
-              >
-                编辑
-              </button>
-              <button
-                onClick={() => setConfirmingDelete(true)}
-                className="px-2.5 py-1 rounded-lg border border-red-200 text-red-500 bg-white hover:bg-red-50 shadow-sm"
-              >
-                删除
-              </button>
-            </>
-          )}
-        </span>
       </div>
+      {!embedded && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={findSimilar}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 shadow-sm"
+          >
+            <IconCopy className="w-3.5 h-3.5" />
+            相似题
+          </button>
+          <button
+            onClick={() => record && onRequestEdit?.(record.doc)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 shadow-sm"
+          >
+            <IconEdit className="w-3.5 h-3.5" />
+            编辑
+          </button>
+          <button
+            onClick={async () => {
+              setAnswerError(null);
+              setGeneratingAnswer(true);
+              try {
+                await api.generateAnswersStart([id]);
+              } catch (e) {
+                setAnswerError(String(e));
+              } finally {
+                setGeneratingAnswer(false);
+              }
+            }}
+            disabled={generatingAnswer}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 text-emerald-700 bg-white hover:bg-emerald-50 shadow-sm disabled:opacity-50"
+            title="用大语言模型为本题生成参考答案（已有答案时跳过）"
+          >
+            <IconWand className="w-3.5 h-3.5" />
+            {generatingAnswer ? "生成中…" : "生成答案"}
+          </button>
+          {answerError && <span className="text-red-500">{answerError}</span>}
+          <button
+            onClick={() => setConfirmingDelete(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-red-200 text-red-500 bg-white hover:bg-red-50 shadow-sm"
+          >
+            <IconTrash className="w-3.5 h-3.5" />
+            删除
+          </button>
+        </div>
+      )}
     </div>
   );
 
