@@ -9,7 +9,7 @@ import Sidebar, { defaultFilter, type FilterState } from "./components/Sidebar";
 import QuestionList from "./components/QuestionList";
 import QuestionView from "./components/QuestionView";
 import QuestionEditor from "./components/QuestionEditor";
-import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconFolder, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop } from "./components/icons";
+import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop } from "./components/icons";
 import { cancelSync, getSyncState, initSyncJob, subscribeSync, type SyncJobState } from "./lib/syncJob";
 import ImportView from "./components/ImportView";
 import InboxView from "./components/InboxView";
@@ -78,7 +78,7 @@ export default function App() {
   /** 导航栏紧凑模式（设置中切换，经 qv-appearance 事件通知） */
   const [compactNav, setCompactNav] = useState(getCompactNav);
   /** v0.45.0 iPad 版：触屏检测（pointer: coarse）。
-   *  触屏下：章节栏改抽屉浮层（不常驻占宽）、隐藏鼠标拖拽分隔条（改不了宽，省得误触）、
+   *  触屏下：章节栏常驻分栏、分隔条加宽并常驻可见，
    *  字号整体放大（index.css @media coarse 调 html font-size）。 */
   const [isCoarse, setIsCoarse] = useState(
     () => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,
@@ -89,8 +89,6 @@ export default function App() {
     mq.addEventListener?.("change", fn);
     return () => mq.removeEventListener?.("change", fn);
   }, []);
-  /** 触屏下章节抽屉开合 */
-  const [sideOpen, setSideOpen] = useState(false);
   /** iPad：用户主动点「切换题库」后停在选择页，不被默认题库自动打开逻辑弹回 */
   const [iosPickerForced, setIosPickerForced] = useState(false);
   /** v0.32.2 题库助手抽屉：右侧滑出，不占模块页；开状态记忆在 localStorage */
@@ -187,16 +185,17 @@ export default function App() {
     const v = Number(localStorage.getItem(key));
     return v >= min && v <= max ? v : def;
   };
-  const [sideW, setSideW] = useState(() => loadWidth("qv.sideWidth", 240, 180, 400));
+  const sideMinW = isCoarse ? 160 : 180;
+  const sideMaxW = isCoarse ? 320 : 400;
+  const listMinW = isCoarse ? 180 : 240;
+  const [sideW, setSideW] = useState(() => loadWidth("qv.sideWidth", isCoarse ? 220 : 240, sideMinW, sideMaxW));
   /** v0.42.7 题库管理三栏中间「题目列表」栏宽。上限不再固定 600：
    * 详情栏最小宽 = 原先有效最小宽（列表拉满 600 时详情所剩宽度）的 50%，
    * 宽屏下右分割线可以继续右移，列表栏更宽。行宽来自 listRowRef 实测。 */
   const listRowRef = useRef<HTMLDivElement>(null);
-  /** v0.45.0 触屏下章节栏是浮层不占行宽，栏宽上限按 0 算 */
-  const effSideW = isCoarse ? 0 : sideW;
-  const detailMinW = (rowW: number) => Math.max(320, Math.round((rowW - effSideW - 600) / 2));
-  const listMaxW = (rowW: number) => Math.max(600, rowW - effSideW - detailMinW(rowW));
-  const [listW, setListW] = useState(() => loadWidth("qv.listWidth", 380, 240, listMaxW(window.innerWidth)));
+  const detailMinW = (rowW: number) => Math.max(isCoarse ? 240 : 320, Math.round((rowW - sideW - 600) / 2));
+  const listMaxW = (rowW: number) => Math.max(listMinW, rowW - sideW - detailMinW(rowW));
+  const [listW, setListW] = useState(() => loadWidth("qv.listWidth", isCoarse ? 320 : 380, listMinW, listMaxW(window.innerWidth)));
   /** v0.32.6 题库助手抽屉宽度（左缘分条拖拽调整）；v0.33.5 最小宽 320 → 224（减 30%） */
   const [asstW, setAsstW] = useState(() => loadWidth("qv.assistantWidth", 400, 224, 760));
   /** v0.32.8 抽屉上缘：运行时测量当前模块第一个圆角卡片顶到内容行顶的距离，
@@ -242,7 +241,7 @@ export default function App() {
     const clamp = () => {
       const max = listMaxW(row.clientWidth);
       if (listW > max) setListW(max);
-      else if (listW < 240) setListW(240);
+      else if (listW < listMinW) setListW(listMinW);
     };
     clamp();
     const ro = new ResizeObserver(clamp);
@@ -250,28 +249,31 @@ export default function App() {
     return () => ro.disconnect();
   }, [sideW, listW, isCoarse]);
 
-  /** 竖向分隔条拖拽：按下后跟踪水平位移，实时改栏宽，抬起时落盘。 */
-  const startColResize = (which: "side" | "list") => (e: React.MouseEvent) => {
+  /** 竖向分隔条拖拽：Pointer 事件同时支持鼠标与 iPad 触控，抬起时落盘。 */
+  const startColResize = (which: "side" | "list") => (e: React.PointerEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = which === "side" ? sideW : listW;
-    // v0.42.7：列表栏上限随行宽动态算（详情栏最小宽减半后列表可以更宽）
     const [min, max] =
-      which === "side" ? [180, 400] : [240, listMaxW(listRowRef.current?.clientWidth ?? window.innerWidth)];
+      which === "side"
+        ? [sideMinW, sideMaxW]
+        : [listMinW, listMaxW(listRowRef.current?.clientWidth ?? window.innerWidth)];
     const key = which === "side" ? "qv.sideWidth" : "qv.listWidth";
     let lastW = startW;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       lastW = Math.min(max, Math.max(min, startW + (ev.clientX - startX)));
       if (which === "side") setSideW(lastW);
       else setListW(lastW);
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       localStorage.setItem(key, String(lastW));
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   /** v0.32.6 题库助手抽屉左缘分隔条拖拽：向左拖变宽、向右拖变窄（v0.33.5 最小 224 / 最大 760），抬起落盘。 */
@@ -294,14 +296,24 @@ export default function App() {
     window.addEventListener("mouseup", onUp);
   };
 
-  /** 两栏之间的拖拽条：v0.26.2 起不再画可见分割线，只留隐形拖拽热区（悬停出细蓝线提示可拖）。 */
+  /** 两栏之间的拖拽条：桌面悬停出细蓝线；iPad 常驻加宽手柄，便于手指拖动。 */
   const colHandle = (which: "side" | "list", title: string) => (
     <div
-      onMouseDown={startColResize(which)}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={title}
+      onPointerDown={startColResize(which)}
       title={title}
-      className="w-[3px] shrink-0 cursor-col-resize group relative"
+      style={{ touchAction: "none" }}
+      className={`${isCoarse ? "w-3" : "w-[3px]"} shrink-0 cursor-col-resize group relative`}
     >
-      <div className="absolute inset-y-3 left-1/2 -translate-x-1/2 w-px bg-blue-400/0 group-hover:bg-blue-400/80 group-active:bg-blue-500 transition-colors" />
+      <div
+        className={`absolute inset-y-3 left-1/2 -translate-x-1/2 transition-colors ${
+          isCoarse
+            ? "w-1 rounded-full bg-stone-300 group-active:bg-blue-500"
+            : "w-px bg-blue-400/0 group-hover:bg-blue-400/80 group-active:bg-blue-500"
+        }`}
+      />
     </div>
   );
 
@@ -547,17 +559,6 @@ export default function App() {
   const bankToolbar = (
     // v0.32.8：工具条底改透明，露出主题底色（原来硬编码 bg-white 在纸色主题下是一条白条）
     <div className="shrink-0 flex items-center gap-0.5 px-3 py-1.5 border-b border-stone-200 bg-transparent qv-nosel">
-      {/* v0.45.0 iPad 版：触屏下章节栏是抽屉，入口放工具条最左 */}
-      {isCoarse && (
-        <button
-          onClick={() => setSideOpen(true)}
-          title="章节与筛选（侧栏抽屉）"
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-stone-500 border border-stone-200/80 bg-white shadow-sm hover:text-stone-800 hover:bg-stone-50"
-        >
-          <IconFolder className="w-4 h-4" />
-          章节
-        </button>
-      )}
       <button
         onClick={() =>
           setEditor({
@@ -783,47 +784,19 @@ export default function App() {
             {bankToolbar}
             {/* v0.26.2：分栏间距 8px → 3px（缩小约 60%），分割线移除（只留隐形拖拽热区） */}
             <div ref={listRowRef} className="flex-1 flex overflow-hidden gap-[3px] p-[3px] relative">
-              {/* v0.45.0 iPad 版：触屏下章节栏是浮层抽屉（不占行宽，mini 也能列表+详情双栏）；
-                  桌面仍是常驻栏 + 拖拽分隔条 */}
-              {isCoarse && sideOpen && (
-                <>
-                  <div className="absolute inset-0 z-20 bg-black/25" onClick={() => setSideOpen(false)} />
-                  <div className="absolute left-[3px] top-[3px] bottom-[3px] z-30 w-[280px] max-w-[75%] rounded-2xl border border-stone-200/80 bg-white dark:bg-stone-900 shadow-xl overflow-hidden flex flex-col">
-                    <Sidebar
-                      width={280}
-                      stats={stats ?? { question_count: 0, inbox_count: 0, exam_count: 0, chapters: [], qtypes: [], sources: [] }}
-                      filter={filter}
-                      onChange={(f) => {
-                        setFilter(f);
-                        setSideOpen(false); // 选好章节即收回抽屉
-                      }}
-                      onStats={setStats}
-                      onQuestionsChanged={() => {
-                        refreshStats();
-                        doSearch(filter);
-                      }}
-                      onQuestionsDropped={() => setChecked(new Set())}
-                    />
-                  </div>
-                </>
-              )}
-              {!isCoarse && (
-                <>
-                  <Sidebar
-                    width={sideW}
-                    stats={stats ?? { question_count: 0, inbox_count: 0, exam_count: 0, chapters: [], qtypes: [], sources: [] }}
-                    filter={filter}
-                    onChange={setFilter}
-                    onStats={setStats}
-                    onQuestionsChanged={() => {
-                      refreshStats();
-                      doSearch(filter);
-                    }}
-                    onQuestionsDropped={() => setChecked(new Set())}
-                  />
-                  {colHandle("side", "拖拽调整章节栏宽度")}
-                </>
-              )}
+              <Sidebar
+                width={sideW}
+                stats={stats ?? { question_count: 0, inbox_count: 0, exam_count: 0, chapters: [], qtypes: [], sources: [] }}
+                filter={filter}
+                onChange={setFilter}
+                onStats={setStats}
+                onQuestionsChanged={() => {
+                  refreshStats();
+                  doSearch(filter);
+                }}
+                onQuestionsDropped={() => setChecked(new Set())}
+              />
+              {colHandle("side", "拖拽调整章节栏宽度")}
               <QuestionList
                 width={listW}
                 items={results}
@@ -847,7 +820,7 @@ export default function App() {
                   }
                 }}
               />
-              {!isCoarse && colHandle("list", "拖拽调整题目列表宽度")}
+              {colHandle("list", "拖拽调整题目列表宽度")}
               {editor ? (
                 <div className="flex-1 min-w-0 rounded-2xl border border-stone-200/80 bg-white shadow-sm overflow-hidden flex flex-col">
                 <QuestionEditor
