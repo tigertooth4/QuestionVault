@@ -1,6 +1,6 @@
 // WebDAV 同步任务的全局状态（v0.44.3）：顶栏同步按钮、设置页同步区、事件源三方共享。
 // 事件只注册一次（initSyncJob 由 App 启动时调用），运行状态/进度/结果都走这里的订阅。
-import { api, type SyncDone, type SyncProgress } from "./api";
+import { api, type SyncDirection, type SyncDone, type SyncProgress } from "./api";
 
 export interface SyncJobState {
   /** 同步是否正在进行 */
@@ -39,10 +39,13 @@ export function initSyncJob(): void {
 }
 
 /** 启动同步（后台任务）；配置未填等错误直接抛给调用方展示 */
-export async function startSync(fullCheck = false): Promise<void> {
+export async function startSync(
+  fullCheck = false,
+  direction: SyncDirection = "merge",
+): Promise<void> {
   patch({ running: true, progress: null, last: null });
   try {
-    await api.syncStart(fullCheck);
+    await api.syncStart(fullCheck, direction);
   } catch (e) {
     patch({ running: false });
     throw e;

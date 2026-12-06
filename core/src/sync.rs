@@ -98,6 +98,12 @@ pub struct SyncReport {
     pub uploaded: usize,
     pub downloaded: usize,
     pub unchanged: usize,
+    /// 镜像上传（Push）删除的远端文件数。
+    #[serde(default)]
+    pub deleted_remote: usize,
+    /// 镜像拉取（Pull）删除的本地文件数。
+    #[serde(default)]
+    pub deleted_local: usize,
     /// 冲突文件（双份都保留，本地副本在 .qb/conflicts/ 下）
     pub conflicts: Vec<String>,
     /// 个别文件失败（整体继续，不中断同步）
@@ -119,15 +125,69 @@ pub struct SyncReport {
 // 同步计划（纯函数，可单测）
 // ---------------------------------------------------------------------------
 
+/// 同步方向（手动选择）。Merge = 双向智能合并（mtime 新者胜，删除不传播）；
+/// Push = 以本地为准镜像上传（删远端多余）；Pull = 以远端为准镜像拉取（删本地多余）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncDirection {
+    #[default]
+    Merge,
+    Push,
+    Pull,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncPlan {
     pub uploads: Vec<String>,
     pub downloads: Vec<String>,
     pub conflicts: Vec<String>,
+    /// 镜像上传（Push）：远端有、本地无 → 删除远端文件。
+    pub deletes_remote: Vec<String>,
+    /// 镜像拉取（Pull）：本地有、远端无 → 删除本地文件。
+    pub deletes_local: Vec<String>,
     pub unchanged: usize,
     /// 凭本地信任指纹判为"已上传"的文件数（v0.44.10 透明度：sync_status 据此提示依据构成）。
     /// 注意：full_check（真实列举远端）必须禁用信任——否则远端被删的文件会被信任掩盖、永远补不回来。
     pub trusted: usize,
+}
+
+/// 镜像计划（纯函数）：让目标端与源端完全一致。相同文件（size+mtime 相等）跳过省流量；
+/// 源端有目标端无 → 传输；目标端有源端无 → 删除。Merge 方向不适用（返回空计划）。
+pub fn build_mirror_plan(local: &[FileMeta], remote: &[FileMeta], dir: SyncDirection) -> SyncPlan {
+    let l: BTreeMap<&str, &FileMeta> = local.iter().map(|m| (m.rel.as_str(), m)).collect();
+    let r: BTreeMap<&str, &FileMeta> = remote.iter().map(|m| (m.rel.as_str(), m)).collect();
+    let mut plan = SyncPlan::default();
+    let same = |a: &FileMeta, b: &FileMeta| a.size == b.size && a.mtime == b.mtime;
+    match dir {
+        SyncDirection::Push => {
+            for (rel, a) in &l {
+                match r.get(rel) {
+                    Some(b) if same(a, b) => plan.unchanged += 1,
+                    _ => plan.uploads.push((*rel).into()),
+                }
+            }
+            for rel in r.keys() {
+                if !l.contains_key(rel) {
+                    plan.deletes_remote.push((*rel).into());
+                }
+            }
+        }
+        SyncDirection::Pull => {
+            for (rel, b) in &r {
+                match l.get(rel) {
+                    Some(a) if same(a, b) => plan.unchanged += 1,
+                    _ => plan.downloads.push((*rel).into()),
+                }
+            }
+            for rel in l.keys() {
+                if !r.contains_key(rel) {
+                    plan.deletes_local.push((*rel).into());
+                }
+            }
+        }
+        SyncDirection::Merge => {}
+    }
+    plan
 }
 
 /// 计算同步计划（信任续传指纹）。local/remote 均为 rel → meta 的列表（不要求有序）。
@@ -850,6 +910,30 @@ impl DavClient {
             let t = resp.text().unwrap_or_default();
             bail!(
                 "上传 {remote_path} 返回 {status}：{}",
+                t.chars().take(200).collect::<String>()
+            );
+        }
+        Ok(())
+    }
+
+    /// DELETE 删除远端文件（镜像上传用）。404 视为已不存在（成功）。
+    pub fn delete(&self, remote_path: &str, cancel: &AtomicBool) -> Result<()> {
+        let resp = self.send_with_retry(
+            &|| {
+                self.http
+                    .request(Self::dav_method("DELETE"), self.url(remote_path))
+                    .header("Authorization", &self.auth)
+                    .build()
+                    .expect("构造 DELETE 请求失败")
+            },
+            &format!("删除远端：{remote_path}"),
+            cancel,
+        )?;
+        let status = resp.status();
+        if !(status.is_success() || status == reqwest::StatusCode::NOT_FOUND) {
+            let t = resp.text().unwrap_or_default();
+            bail!(
+                "删除远端 {remote_path} 返回 {status}：{}",
                 t.chars().take(200).collect::<String>()
             );
         }
@@ -1632,6 +1716,62 @@ pub fn should_auto_full_check(vault_root: &Path) -> bool {
     ts == 0 || chrono::Utc::now().timestamp() - ts >= DAY_SECS
 }
 
+/// 镜像方向（Push/Pull）的执行前预览：只读清单 + 本地遍历，不传输不删除。
+/// 供 UI 在确认框里显示「将删除 N 个文件」，并提前告知 50% 防误删阈值是否会中止。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MirrorPreview {
+    pub uploads: usize,
+    pub downloads: usize,
+    pub deletes_remote: usize,
+    pub deletes_local: usize,
+    pub unchanged: usize,
+    pub local_count: usize,
+    pub remote_count: usize,
+    /// 删除数超过对侧总数一半 → 执行时会被防误删阈值中止
+    pub blocked: bool,
+}
+
+pub fn mirror_preview(
+    vault_root: &Path,
+    cfg: &WebDavConfig,
+    dir: SyncDirection,
+) -> Result<MirrorPreview> {
+    if dir == SyncDirection::Merge {
+        bail!("双向合并无需镜像预览");
+    }
+    let client = DavClient::new_with_timeout(cfg, 10)?;
+    let remote_root = vault_remote_root(cfg, vault_root);
+    let sync_git = cfg.sync_git_dir.unwrap_or(false);
+    let local = walk_local(vault_root, sync_git)?;
+    let mut remote: Vec<FileMeta> = client
+        .get_manifest(&remote_root, &AtomicBool::new(false))?
+        .map(|m| m.files.into_values().collect())
+        .unwrap_or_default();
+    remote.retain(|f| {
+        f.rel != ".qb"
+            && !f.rel.starts_with(".qb/")
+            && (sync_git || (f.rel != ".git" && !f.rel.starts_with(".git/")))
+            && !f.rel.starts_with(".qv-sync/")
+    });
+    let plan = build_mirror_plan(&local, &remote, dir);
+    let blocked = (dir == SyncDirection::Push
+        && !plan.deletes_remote.is_empty()
+        && plan.deletes_remote.len() * 2 > remote.len())
+        || (dir == SyncDirection::Pull
+            && !plan.deletes_local.is_empty()
+            && plan.deletes_local.len() * 2 > local.len());
+    Ok(MirrorPreview {
+        uploads: plan.uploads.len(),
+        downloads: plan.downloads.len(),
+        deletes_remote: plan.deletes_remote.len(),
+        deletes_local: plan.deletes_local.len(),
+        unchanged: plan.unchanged,
+        local_count: local.len(),
+        remote_count: remote.len(),
+        blocked,
+    })
+}
+
 /// 执行一次完整同步（后台线程里跑；cancel 置位时在文件粒度中断）。
 /// progress(phase, done, total, path)。
 /// full_check = true 时忽略远端清单、做一次全量 PROPFIND 校验（慢、请求量大，按需使用）。
@@ -1639,6 +1779,7 @@ pub fn run_sync(
     vault_root: &Path,
     cfg: &WebDavConfig,
     full_check: bool,
+    direction: SyncDirection,
     cancel: &AtomicBool,
     progress: &mut (dyn FnMut(&str, usize, usize, &str) + Send),
     notice: Option<Arc<dyn Fn(String) + Send + Sync>>,
@@ -1734,29 +1875,64 @@ pub fn run_sync(
     }
     // full_check（真实列举远端）时禁用续传信任：远端被外力删除的文件必须重新上传，
     // 否则信任分支会把它们判成"已传"而永远补不回来（v0.44.10 自动校验的修复力所在）。
-    let mut plan = build_plan_with(&local_files, &remote_files, &state, !full_check);
+    // 镜像方向（Push/Pull）不读基线：以单侧为准，多出的文件直接删除。
+    let mut plan = if direction == SyncDirection::Merge {
+        build_plan_with(&local_files, &remote_files, &state, !full_check)
+    } else {
+        build_mirror_plan(&local_files, &remote_files, direction)
+    };
+    // 防误删：镜像删除超过对侧文件总数的一半时中止，让用户先核对（固定 50% 阈值）。
+    if direction == SyncDirection::Push
+        && !plan.deletes_remote.is_empty()
+        && plan.deletes_remote.len() * 2 > remote_files.len()
+    {
+        bail!(
+            "以本地为准将删除远端 {} 个文件（远端共 {} 个，超过 50%），已中止。请先核对两侧内容或改用双向合并。",
+            plan.deletes_remote.len(),
+            remote_files.len()
+        );
+    }
+    if direction == SyncDirection::Pull
+        && !plan.deletes_local.is_empty()
+        && plan.deletes_local.len() * 2 > local_files.len()
+    {
+        bail!(
+            "以远端为准将删除本地 {} 个文件（本地共 {} 个，超过 50%），已中止。请先核对两侧内容或改用双向合并。",
+            plan.deletes_local.len(),
+            local_files.len()
+        );
+    }
     // v0.44.17：标注「此前标记已传（上传口径指纹）却待重传」的数量 + 自动校验补传上限
-    let trusted_reuploaded = plan
-        .uploads
-        .iter()
-        .filter(|rel| {
-            state
-                .entries
-                .get(*rel)
-                .map(|e| e.remote_mtime == e.local_mtime && e.remote_size == e.local_size)
-                .unwrap_or(false)
-        })
-        .count();
+    let trusted_reuploaded = if direction == SyncDirection::Merge {
+        plan.uploads
+            .iter()
+            .filter(|rel| {
+                state
+                    .entries
+                    .get(*rel)
+                    .map(|e| e.remote_mtime == e.local_mtime && e.remote_size == e.local_size)
+                    .unwrap_or(false)
+            })
+            .count()
+    } else {
+        0
+    };
     let mut heal_capped = false;
     let mut heal_remaining = 0usize;
-    if let Some(cap) = max_heal {
-        if plan.uploads.len() > cap {
-            heal_capped = true;
-            heal_remaining = plan.uploads.len() - cap;
-            plan.uploads.truncate(cap);
+    if direction == SyncDirection::Merge {
+        if let Some(cap) = max_heal {
+            if plan.uploads.len() > cap {
+                heal_capped = true;
+                heal_remaining = plan.uploads.len() - cap;
+                plan.uploads.truncate(cap);
+            }
         }
     }
-    let total = plan.uploads.len() + plan.downloads.len() + plan.conflicts.len();
+    let total = plan.uploads.len()
+        + plan.downloads.len()
+        + plan.conflicts.len()
+        + plan.deletes_remote.len()
+        + plan.deletes_local.len();
     let report = SyncReport {
         unchanged: plan.unchanged,
         trusted_reuploaded,
@@ -1809,11 +1985,23 @@ pub fn run_sync(
         Up,
         Down,
         Conflict,
+        DeleteRemote,
+        DeleteLocal,
     }
     let mut ops: Vec<(OpKind, String)> = Vec::with_capacity(total);
     ops.extend(plan.uploads.iter().map(|r| (OpKind::Up, r.clone())));
     ops.extend(plan.downloads.iter().map(|r| (OpKind::Down, r.clone())));
     ops.extend(plan.conflicts.iter().map(|r| (OpKind::Conflict, r.clone())));
+    ops.extend(
+        plan.deletes_remote
+            .iter()
+            .map(|r| (OpKind::DeleteRemote, r.clone())),
+    );
+    ops.extend(
+        plan.deletes_local
+            .iter()
+            .map(|r| (OpKind::DeleteLocal, r.clone())),
+    );
 
     let local_map: BTreeMap<String, FileMeta> = local_files
         .iter()
@@ -2030,6 +2218,50 @@ pub fn run_sync(
                     }
                 }
                 sh.note_done("冲突处理", rel);
+            }
+            OpKind::DeleteRemote => {
+                match sh.client.delete(&remote, sh.cancel) {
+                    Ok(()) => {
+                        if let Ok(mut v) = sh.view.lock() {
+                            v.remove(rel);
+                        }
+                        if let Ok(mut e) = sh.entries.lock() {
+                            e.remove(rel);
+                        }
+                        if let Ok(mut rep) = sh.report.lock() {
+                            rep.deleted_remote += 1;
+                        }
+                    }
+                    Err(e) => sh.record_error(format!("{rel}：{e:#}")),
+                }
+                sh.note_done("删除远端", rel);
+            }
+            OpKind::DeleteLocal => {
+                // 移入 .qb/trash/<ts>/ 而非直接抹掉：镜像误判时用户还能捞回来。
+                let local_path = sh.vault_root.join(rel);
+                let trash_path = sh
+                    .vault_root
+                    .join(".qb")
+                    .join("trash")
+                    .join(sh.ts)
+                    .join(rel);
+                let r = trash_path
+                    .parent()
+                    .map(std::fs::create_dir_all)
+                    .transpose()
+                    .and_then(|_| std::fs::rename(&local_path, &trash_path));
+                match r {
+                    Ok(()) => {
+                        if let Ok(mut e) = sh.entries.lock() {
+                            e.remove(rel);
+                        }
+                        if let Ok(mut rep) = sh.report.lock() {
+                            rep.deleted_local += 1;
+                        }
+                    }
+                    Err(e) => sh.record_error(format!("{rel}：{e}")),
+                }
+                sh.note_done("删除本地", rel);
             }
         }
     }
@@ -2272,6 +2504,61 @@ mod tests {
         let remote3 = vec![fm("a.md", 12, 95)];
         let plan = build_plan(&local2, &remote3, &state);
         assert_eq!(plan.conflicts, vec!["a.md"]);
+    }
+
+    #[test]
+    fn mirror_push_uploads_and_deletes_remote_extras() {
+        let local = vec![fm("a.md", 10, 100), fm("b.md", 20, 200)];
+        let remote = vec![fm("a.md", 10, 100), fm("c.md", 30, 300)];
+        let plan = build_mirror_plan(&local, &remote, SyncDirection::Push);
+        assert_eq!(plan.uploads, vec!["b.md"]); // 本地新增 → 上传
+        assert_eq!(plan.deletes_remote, vec!["c.md"]); // 远端多余（本地已删）→ 删除
+        assert!(plan.downloads.is_empty());
+        assert!(plan.deletes_local.is_empty());
+        assert_eq!(plan.unchanged, 1); // a.md 同 size+mtime → 跳过
+    }
+
+    #[test]
+    fn mirror_pull_downloads_and_deletes_local_extras() {
+        let local = vec![fm("a.md", 10, 100), fm("b.md", 20, 200)];
+        let remote = vec![fm("a.md", 10, 100), fm("c.md", 30, 300)];
+        let plan = build_mirror_plan(&local, &remote, SyncDirection::Pull);
+        assert_eq!(plan.downloads, vec!["c.md"]);
+        assert_eq!(plan.deletes_local, vec!["b.md"]);
+        assert!(plan.uploads.is_empty());
+        assert!(plan.deletes_remote.is_empty());
+        assert_eq!(plan.unchanged, 1);
+    }
+
+    #[test]
+    fn mirror_changed_file_retransfers_and_merge_is_empty() {
+        let local = vec![fm("a.md", 10, 200)];
+        let remote = vec![fm("a.md", 10, 100)];
+        // 同 size 不同 mtime → 不算相同，按方向传输
+        assert_eq!(
+            build_mirror_plan(&local, &remote, SyncDirection::Push).uploads,
+            vec!["a.md"]
+        );
+        assert_eq!(
+            build_mirror_plan(&local, &remote, SyncDirection::Pull).downloads,
+            vec!["a.md"]
+        );
+        // Merge 不适用镜像计划
+        let plan = build_mirror_plan(&local, &remote, SyncDirection::Merge);
+        assert_eq!(plan, SyncPlan::default());
+    }
+
+    #[test]
+    fn mirror_identical_sides_produce_no_ops() {
+        let files = vec![fm("a.md", 10, 100), fm("b.md", 20, 200)];
+        for dir in [SyncDirection::Push, SyncDirection::Pull] {
+            let plan = build_mirror_plan(&files, &files, dir);
+            assert!(plan.uploads.is_empty());
+            assert!(plan.downloads.is_empty());
+            assert!(plan.deletes_remote.is_empty());
+            assert!(plan.deletes_local.is_empty());
+            assert_eq!(plan.unchanged, 2);
+        }
     }
 
     #[test]

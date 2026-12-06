@@ -10,7 +10,7 @@ import QuestionList from "./components/QuestionList";
 import QuestionView from "./components/QuestionView";
 import QuestionEditor from "./components/QuestionEditor";
 import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconFolder, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop } from "./components/icons";
-import { cancelSync, getSyncState, initSyncJob, startSync, subscribeSync, type SyncJobState } from "./lib/syncJob";
+import { cancelSync, getSyncState, initSyncJob, subscribeSync, type SyncJobState } from "./lib/syncJob";
 import ImportView from "./components/ImportView";
 import InboxView from "./components/InboxView";
 import NavRail, { type ModuleId } from "./components/NavRail";
@@ -18,6 +18,7 @@ import ComposeWorkspace from "./components/ComposeWorkspace";
 import ExamBoard from "./components/ExamBoard";
 import ExportView from "./components/ExportView";
 import GitDialog from "./components/GitDialog";
+import SyncDialog from "./components/SyncDialog";
 import AssistantPanel from "./components/AssistantPanel";
 import BatchEditDialog from "./components/BatchEditDialog";
 import SettingsModal from "./components/SettingsModal";
@@ -45,7 +46,7 @@ export default function App() {
   const [inboxToken, setInboxToken] = useState(0);
   /** 当前模块（左栏导航选中项，记忆在 localStorage） */
   const [module, setModule] = useState<ModuleId>(loadModule);
-  const [dialog, setDialog] = useState<null | "settings" | "git">(null);
+  const [dialog, setDialog] = useState<null | "settings" | "git" | "sync">(null);
   /** v0.28.0 组卷栏目内标签页：工作台（默认）/ 试卷管理 / 导出（v0.30.6） */
   const [examTab, setExamTab] = useState<"workspace" | "manage" | "export">("workspace");
   /** v0.33.0 导入栏目内标签页：导入（默认）/ 待入库（原独立模块并入） */
@@ -170,13 +171,10 @@ export default function App() {
   const unverified =
     !sync.running && syncSt?.state === "synced" && (syncSt.trusted ?? 0) > 0;
 
-  /** 顶栏同步按钮：直接点开始同步（未配置时按钮呈不可用样式） */
+  /** 顶栏同步按钮：先弹方向选择框，再由对话框启动同步。 */
   const headerSyncStart = () => {
     if (!davReady || sync.running) return;
-    startSync().catch((e) => {
-      setNotice(`同步启动失败：${e}`);
-      setTimeout(() => setNotice(null), 6000);
-    });
+    setDialog("sync");
   };
 
   const selectModule = (m: ModuleId) => {
@@ -1070,6 +1068,11 @@ export default function App() {
               setTimeout(() => setNotice(null), 10000);
             }
           }}
+          currentVaultPath={open?.path ?? null}
+          onOpenVault={(result) => {
+            handleOpened(result);
+            setDialog(null);
+          }}
         />
       )}
       {batchEditOpen && (
@@ -1093,6 +1096,7 @@ export default function App() {
           }}
         />
       )}
+      {dialog === "sync" && <SyncDialog onClose={() => setDialog(null)} />}
 
       {/* 后台导入的迷你进度条：不在导入模块时显示在底部，点击调回导入模块 */}
       {(job.running || (job.done && !doneDismissed)) && module !== "import" && (

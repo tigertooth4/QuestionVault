@@ -42,6 +42,62 @@ pub fn unregister_vault(path: String) -> Result<(), String> {
     vault::unregister_vault(&path).map_err(|e| format!("{e:#}"))
 }
 
+#[derive(serde::Serialize)]
+pub struct DeleteVaultResult {
+    pub trash_path: Option<String>,
+}
+
+#[tauri::command]
+pub fn delete_vault(state: State<AppState>, path: String) -> Result<DeleteVaultResult, String> {
+    let current = state.current.lock().map_err(|e| e.to_string())?;
+    if current
+        .as_ref()
+        .is_some_and(|open| open.vault.root.to_string_lossy() == path.as_str())
+    {
+        return Err("当前题库正在使用，请先切换到其他题库后再删除".into());
+    }
+    drop(current);
+
+    let root = PathBuf::from(&path);
+    let registered = vault::list_vaults()
+        .map_err(|e| format!("{e:#}"))?
+        .iter()
+        .any(|v| v.path == path);
+    if !registered {
+        return Err("题库未注册或已被移除".into());
+    }
+    if !root.exists() {
+        vault::unregister_vault(&path).map_err(|e| format!("{e:#}"))?;
+        return Ok(DeleteVaultResult { trash_path: None });
+    }
+
+    let v = Vault::open(&root).map_err(|e| format!("{e:#}"))?;
+    let lock = VaultLock::acquire(&v).map_err(|e| format!("{e:#}"))?;
+    drop(lock);
+
+    let parent = root.parent().ok_or("无法确定题库的父目录")?;
+    let trash_dir = parent.join(".QuestionVault-trash");
+    fs::create_dir_all(&trash_dir).map_err(|e| format!("创建回收站失败：{e}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("读取系统时间失败：{e}"))?
+        .as_nanos();
+    let label = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "vault".into());
+    let trash_path = trash_dir.join(format!("{label}-{stamp}"));
+    fs::rename(&root, &trash_path)
+        .map_err(|e| format!("移动题库到回收站失败：{e}（数据未删除）"))?;
+    if let Err(e) = vault::unregister_vault(&path) {
+        let _ = fs::rename(&trash_path, &root);
+        return Err(format!("删除题库失败：{e:#}"));
+    }
+    Ok(DeleteVaultResult {
+        trash_path: Some(trash_path.to_string_lossy().into_owned()),
+    })
+}
+
 #[tauri::command]
 pub fn current_vault(state: State<AppState>) -> Option<String> {
     let guard = state.current.lock().ok()?;
@@ -1917,11 +1973,17 @@ pub fn sync_start_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     full_check: Option<bool>,
+    direction: Option<String>,
 ) -> Result<(), String> {
     if state.sync_running.swap(true, Ordering::SeqCst) {
         return Ok(()); // 已在同步中，忽略重复点击
     }
     let full_check = full_check.unwrap_or(false);
+    let direction = match direction.as_deref() {
+        Some("push") => qsync::SyncDirection::Push,
+        Some("pull") => qsync::SyncDirection::Pull,
+        _ => qsync::SyncDirection::Merge,
+    };
     let prepare = (|| -> Result<(PathBuf, WebDavConfig), String> {
         let webdav = {
             state
@@ -1986,6 +2048,7 @@ pub fn sync_start_cmd(
             &root,
             &cfg,
             full_check,
+            direction,
             &cancel,
             &mut cb,
             Some(notice.clone()),
@@ -2002,7 +2065,11 @@ pub fn sync_start_cmd(
                     && r.downloaded == 0
                     && r.conflicts.is_empty()
                     && r.errors.is_empty();
-                if quiet && !full_check && qsync::should_auto_full_check(&root) {
+                if quiet
+                    && !full_check
+                    && direction == qsync::SyncDirection::Merge
+                    && qsync::should_auto_full_check(&root)
+                {
                     let _ = app.emit(
                         "sync-progress",
                         json!({ "phase": "自动校验远端", "done": 0, "total": 0, "path": "（每日自检，全量列举，请稍候）" }),
@@ -2013,6 +2080,7 @@ pub fn sync_start_cmd(
                         &root,
                         &cfg,
                         true,
+                        qsync::SyncDirection::Merge,
                         &cancel,
                         &mut cb,
                         Some(notice),
@@ -2039,6 +2107,8 @@ pub fn sync_start_cmd(
                         "uploaded": r.uploaded,
                         "downloaded": r.downloaded,
                         "unchanged": r.unchanged,
+                        "deleted_remote": r.deleted_remote,
+                        "deleted_local": r.deleted_local,
                         "conflicts": r.conflicts,
                         "errors": r.errors,
                         "trusted_reuploaded": r.trusted_reuploaded,
@@ -2066,14 +2136,18 @@ pub fn sync_cancel_cmd(state: State<'_, AppState>) {
 }
 
 /// 测试 WebDAV 连接（不保存配置、不改远端数据），返回 ok + 中文诊断信息。
-#[tauri::command(async)]
-pub fn sync_test_cmd(cfg: WebDavConfig) -> Result<qsync::DavTestResult, String> {
-    Ok(qsync::test_connection(&cfg))
+#[tauri::command]
+pub async fn sync_test_cmd(cfg: WebDavConfig) -> Result<qsync::DavTestResult, String> {
+    tauri::async_runtime::spawn_blocking(move || Ok(qsync::test_connection(&cfg)))
+        .await
+        .map_err(|e| format!("测试连接任务失败：{e}"))?
 }
 
 /// 轻量检查当前题库与远端的同步状态（打开题库时调用；1 次 GET 清单 + 本地遍历）。
-#[tauri::command(async)]
-pub fn sync_status_cmd(state: State<'_, AppState>) -> Result<qsync::SyncStatusResult, String> {
+#[tauri::command]
+pub async fn sync_status_cmd(
+    state: State<'_, AppState>,
+) -> Result<qsync::SyncStatusResult, String> {
     let (root, cfg) = {
         let settings = state.settings.lock().map_err(|e| e.to_string())?;
         let cfg = settings.webdav.clone().unwrap_or(WebDavConfig {
@@ -2087,7 +2161,34 @@ pub fn sync_status_cmd(state: State<'_, AppState>) -> Result<qsync::SyncStatusRe
         let open = guard.as_ref().ok_or("尚未打开题库")?;
         (open.vault.root.clone(), cfg)
     };
-    Ok(qsync::sync_status(&root, &cfg))
+    tauri::async_runtime::spawn_blocking(move || qsync::sync_status(&root, &cfg))
+        .await
+        .map_err(|e| format!("同步状态检查任务失败：{e}"))
+}
+
+/// 镜像同步（以本地为准 / 以远端为准）执行前预览：返回传输与删除数量，
+/// 供设置页确认框显示「将删除 N 个文件」及 50% 防误删阈值是否触发。
+#[tauri::command]
+pub async fn sync_preview_cmd(
+    state: State<'_, AppState>,
+    direction: String,
+) -> Result<qsync::MirrorPreview, String> {
+    let dir = match direction.as_str() {
+        "push" => qsync::SyncDirection::Push,
+        "pull" => qsync::SyncDirection::Pull,
+        _ => return Err("预览仅适用于镜像方向（push/pull）".into()),
+    };
+    let (root, cfg) = {
+        let settings = state.settings.lock().map_err(|e| e.to_string())?;
+        let cfg = require_webdav(settings.webdav.clone())?;
+        let guard = state.current.lock().map_err(|e| e.to_string())?;
+        let open = guard.as_ref().ok_or("尚未打开题库")?;
+        (open.vault.root.clone(), cfg)
+    };
+    tauri::async_runtime::spawn_blocking(move || qsync::mirror_preview(&root, &cfg, dir))
+        .await
+        .map_err(|e| format!("镜像预览任务失败：{e}"))?
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// 应用设置同步的结果：返回合并/上传后的完整设置，供设置页立即刷新表单。
@@ -2143,8 +2244,8 @@ fn clear_embeddings_if_needed(state: &AppState, old: &AppSettings, new: &AppSett
 }
 
 /// 从 WebDAV 拉取应用设置并覆盖本机；设备专属字段（WebDAV 凭据、本地 OCR 路径等）保留。
-#[tauri::command(async)]
-pub fn app_settings_pull_cmd(
+#[tauri::command]
+pub async fn app_settings_pull_cmd(
     state: State<'_, AppState>,
     cfg: WebDavConfig,
 ) -> Result<AppSettingsSyncOutcome, String> {
@@ -2153,9 +2254,13 @@ pub fn app_settings_pull_cmd(
     let mut next = old.clone();
     // 表单里刚填的 WebDAV 凭据要随本次落盘保留，不被旧配置覆盖。
     next.webdav = Some(cfg.clone());
-    let cancel = AtomicBool::new(false);
-    let report =
-        qsync::pull_app_settings(&cfg, &mut next, &cancel).map_err(|e| format!("{e:#}"))?;
+    let (report, next) = tauri::async_runtime::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        qsync::pull_app_settings(&cfg, &mut next, &cancel).map(|report| (report, next))
+    })
+    .await
+    .map_err(|e| format!("拉取设置任务失败：{e}"))?
+    .map_err(|e| format!("{e:#}"))?;
     let emb_reset = clear_embeddings_if_needed(&state, &old, &next);
     *state.settings.lock().map_err(|e| e.to_string())? = next.clone();
     Ok(AppSettingsSyncOutcome {
@@ -2168,8 +2273,8 @@ pub fn app_settings_pull_cmd(
 }
 
 /// 把当前设置（设置页表单值）保存到本机并上传覆盖 WebDAV 远端文件。
-#[tauri::command(async)]
-pub fn app_settings_push_cmd(
+#[tauri::command]
+pub async fn app_settings_push_cmd(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettingsSyncOutcome, String> {
@@ -2178,9 +2283,13 @@ pub fn app_settings_push_cmd(
     vault::save_settings(&settings).map_err(|e| format!("{e:#}"))?;
     let emb_reset = clear_embeddings_if_needed(&state, &old, &settings);
     *state.settings.lock().map_err(|e| e.to_string())? = settings.clone();
-    let cancel = AtomicBool::new(false);
-    let report =
-        qsync::push_app_settings(&cfg, &settings, &cancel).map_err(|e| format!("{e:#}"))?;
+    let remote_settings = settings.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        qsync::push_app_settings(&cfg, &remote_settings, &AtomicBool::new(false))
+    })
+    .await
+    .map_err(|e| format!("上传设置任务失败：{e}"))?
+    .map_err(|e| format!("{e:#}"))?;
     Ok(AppSettingsSyncOutcome {
         settings,
         action: report.action,

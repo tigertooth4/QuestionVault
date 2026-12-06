@@ -29,6 +29,10 @@ export interface OpenResult {
   stats: VaultStats;
 }
 
+export interface DeleteVaultResult {
+  trash_path: string | null;
+}
+
 export interface SearchFilter {
   /** 章节多选：命中任一选中章节或其下级（前缀匹配） */
   chapters?: string[];
@@ -351,6 +355,7 @@ export const api = {
     invoke<VaultStats>("questions_set_chapter", { ids, chapter }),
   listVaults: () => invoke<RegisteredVault[]>("list_vaults"),
   unregisterVault: (path: string) => invoke<void>("unregister_vault", { path }),
+  deleteVault: (path: string) => invoke<DeleteVaultResult>("delete_vault", { path }),
   currentVault: () => invoke<string | null>("current_vault"),
   createVault: (path: string, name: string) => invoke<OpenResult>("create_vault", { path, name }),
   openVault: (path: string) => invoke<OpenResult>("open_vault", { path }),
@@ -464,10 +469,13 @@ export const api = {
   /** 批量生成答案（后台任务）：只处理答案为空的题 */
   generateAnswersStart: (ids: string[]) => invoke<void>("generate_answers_start_cmd", { ids }),
   // v0.44.0 WebDAV 同步
-  syncStart: (fullCheck?: boolean) => invoke<void>("sync_start_cmd", { fullCheck }),
+  syncStart: (fullCheck?: boolean, direction?: SyncDirection) =>
+    invoke<void>("sync_start_cmd", { fullCheck, direction }),
   syncCancel: () => invoke<void>("sync_cancel_cmd"),
   syncTest: (cfg: WebDavConfig) => invoke<DavTestResult>("sync_test_cmd", { cfg }),
   syncStatus: () => invoke<SyncStatusResult>("sync_status_cmd"),
+  syncPreview: (direction: SyncDirection) =>
+    invoke<MirrorPreview>("sync_preview_cmd", { direction }),
   /** 从 WebDAV 显式拉取设置并覆盖本机（不传题库文件） */
   appSettingsPull: (cfg: WebDavConfig) =>
     invoke<AppSettingsSyncOutcome>("app_settings_pull_cmd", { cfg }),
@@ -616,6 +624,9 @@ export interface SyncDone {
   uploaded?: number;
   downloaded?: number;
   unchanged?: number;
+  /** 镜像方向删除的文件数（push 删远端 / pull 删本地，本地删除移入 .qb/trash/） */
+  deleted_remote?: number;
+  deleted_local?: number;
   conflicts?: string[];
   errors?: string[];
   error?: string;
@@ -630,9 +641,13 @@ export async function onSyncDone(cb: (d: SyncDone) => void): Promise<UnlistenFn>
   return listen<SyncDone>("sync-done", (e) => cb(e.payload));
 }
 
-/** 立即同步（后台任务）；配置未填时后端报错。fullCheck = 全量校验远端（慢，按需） */
-export async function syncStart(fullCheck?: boolean): Promise<void> {
-  await invoke("sync_start_cmd", { fullCheck });
+/** 立即同步（后台任务）；配置未填时后端报错。fullCheck = 全量校验远端（慢，按需）
+ *  direction = 同步方向：merge 双向合并（默认，删除不传播）/ push 以本地为准 / pull 以远端为准 */
+export async function syncStart(
+  fullCheck?: boolean,
+  direction?: SyncDirection,
+): Promise<void> {
+  await invoke("sync_start_cmd", { fullCheck, direction });
 }
 
 export async function syncCancel(): Promise<void> {
@@ -662,6 +677,26 @@ export interface SyncStatusResult {
 
 export async function syncStatus(): Promise<SyncStatusResult> {
   return invoke<SyncStatusResult>("sync_status_cmd");
+}
+
+/** 同步方向：merge 双向合并（删除不传播）/ push 以本地为准镜像上传 / pull 以远端为准镜像拉取 */
+export type SyncDirection = "merge" | "push" | "pull";
+
+/** 镜像方向执行前预览（只读，不传输不删除） */
+export interface MirrorPreview {
+  uploads: number;
+  downloads: number;
+  deletes_remote: number;
+  deletes_local: number;
+  unchanged: number;
+  local_count: number;
+  remote_count: number;
+  /** 删除数超过对侧总数一半 → 执行时会被防误删阈值中止 */
+  blocked: boolean;
+}
+
+export async function syncPreview(direction: SyncDirection): Promise<MirrorPreview> {
+  return invoke<MirrorPreview>("sync_preview_cmd", { direction });
 }
 
 /** 编辑时：粘贴的答案代码/文本 → Markdown 答案（无状态，不读写题库） */

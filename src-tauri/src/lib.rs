@@ -111,6 +111,7 @@ pub fn run() {
                 tauri::generate_handler![
                     commands::list_vaults,
                     commands::unregister_vault,
+                    commands::delete_vault,
                     commands::current_vault,
                     commands::create_vault,
                     commands::open_vault,
@@ -172,6 +173,7 @@ pub fn run() {
                     commands::sync_cancel_cmd,
                     commands::sync_test_cmd,
                     commands::sync_status_cmd,
+                    commands::sync_preview_cmd,
                     commands::app_settings_pull_cmd,
                     commands::app_settings_push_cmd,
                     commands::transcribe_answer_text_cmd,
@@ -208,6 +210,7 @@ pub fn run() {
                 tauri::generate_handler![
                     commands::list_vaults,
                     commands::unregister_vault,
+                    commands::delete_vault,
                     commands::current_vault,
                     commands::create_vault,
                     commands::open_vault,
@@ -272,6 +275,7 @@ pub fn run() {
                     commands::sync_cancel_cmd,
                     commands::sync_test_cmd,
                     commands::sync_status_cmd,
+                    commands::sync_preview_cmd,
                     commands::app_settings_pull_cmd,
                     commands::app_settings_push_cmd,
                     commands::transcribe_answer_text_cmd,

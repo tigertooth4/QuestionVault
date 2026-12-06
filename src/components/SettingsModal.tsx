@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, type AppSettingsSyncOutcome, type AssistantConfig, type DavTestResult, type LlmConfig, type OcrConfig, type OcrStatus, type WebDavConfig } from "../lib/api";
+import { api, type AppSettingsSyncOutcome, type AssistantConfig, type DavTestResult, type LlmConfig, type OcrConfig, type OcrStatus, type OpenResult, type SyncDirection, type WebDavConfig } from "../lib/api";
 import { cancelSync, getSyncState, startSync, subscribeSync, type SyncJobState } from "../lib/syncJob";
 import { APP_VERSION } from "../lib/version";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../lib/theme";
 import DraggableModal from "./DraggableModal";
 import TemplateManagerTab from "./TemplateManagerTab";
+import VaultManagerTab from "./VaultManagerTab";
 import { IconBackground, IconCloud, IconFolder, IconSearch, IconSend, IconSparkles } from "./icons";
 
 const emptyLlm: LlmConfig = {
@@ -57,7 +58,7 @@ const OCR_MODES = [
   { value: "vision_llm", label: "视觉大模型" },
 ];
 
-type TabId = "appearance" | "llm" | "assistant" | "ocr" | "sync" | "templates";
+type TabId = "appearance" | "llm" | "assistant" | "ocr" | "sync" | "vaults" | "templates";
 
 /** v0.40.10 改为 macOS 系统设置式竖排侧栏（图标 + 标签，选中高亮） */
 const TABS: { id: TabId; label: string; icon: typeof IconBackground }[] = [
@@ -66,16 +67,21 @@ const TABS: { id: TabId; label: string; icon: typeof IconBackground }[] = [
   { id: "assistant", label: "助手", icon: IconSend },
   { id: "ocr", label: "OCR", icon: IconSearch },
   { id: "sync", label: "同步", icon: IconCloud },
+  { id: "vaults", label: "题库", icon: IconFolder },
   { id: "templates", label: "模版", icon: IconFolder },
 ];
 
 export default function SettingsModal({
   onClose,
   onSaved,
+  currentVaultPath,
+  onOpenVault,
 }: {
   onClose: () => void;
   /** embReset = true 表示 embedding 配置变了、旧相似索引已自动清空，需要重算 */
   onSaved: (embReset: boolean) => void;
+  currentVaultPath: string | null;
+  onOpenVault: (result: OpenResult) => void;
 }) {
   const [tab, setTab] = useState<TabId>("appearance");
   const [llm, setLlm] = useState<LlmConfig>(emptyLlm);
@@ -93,6 +99,9 @@ export default function SettingsModal({
   const [testBusy, setTestBusy] = useState(false);
   const [testRes, setTestRes] = useState<DavTestResult | null>(null);
   const [fullCheck, setFullCheck] = useState(false);
+  /** 同步方向：merge 双向合并（默认）/ push 以本地为准 / pull 以远端为准 */
+  const [direction, setDirection] = useState<SyncDirection>("merge");
+  const [previewBusy, setPreviewBusy] = useState(false);
   /** v0.35.1 保存时必须带回，否则会被清空（serde default [] 覆盖） */
   const [customSources, setCustomSources] = useState<string[]>([]);
   /** Python 开关即时保存的反馈提示 */
@@ -130,12 +139,44 @@ export default function SettingsModal({
     onClose();
   };
 
-  /** 立即同步：先把当前表单里的同步配置落盘，再启动后台同步 */
+  /** 立即同步：先把当前表单里的同步配置落盘，再启动后台同步。
+   *  镜像方向（以本地/远端为准）会删除对侧多余文件——先预览数量并让用户确认。 */
   const doSync = async () => {
     setSyncMsg(null);
     try {
       await api.saveSettings({ llm, assistant, ocr, custom_sources: customSources, webdav });
-      await startSync(fullCheck);
+      if (direction !== "merge") {
+        setPreviewBusy(true);
+        let p;
+        try {
+          p = await api.syncPreview(direction);
+        } finally {
+          setPreviewBusy(false);
+        }
+        const push = direction === "push";
+        const del = push ? p.deletes_remote : p.deletes_local;
+        const total = push ? p.remote_count : p.local_count;
+        if (p.blocked) {
+          window.alert(
+            `防误删保护：本次将删除 ${del} 个文件，超过${push ? "远端" : "本地"}总数 ${total} 的一半，已阻止。\n请先核对两侧内容（或勾选「同步前全量校验远端」重试），确认无误再改用双向合并。`,
+          );
+          return;
+        }
+        const est = fullCheck ? "" : "（按远端清单预估）";
+        const lines = push
+          ? [
+              "以本地为准（镜像上传）：远端将变得与本地完全一致。",
+              `上传 ${p.uploads} 个 · 删除远端 ${p.deletes_remote} 个（远端共 ${p.remote_count} 个）· 无变化 ${p.unchanged} 个${est}`,
+              "远端多出的文件会被删除，本地不受影响。继续？",
+            ]
+          : [
+              "以远端为准（镜像拉取）：本地将变得与远端完全一致。",
+              `下载 ${p.downloads} 个 · 删除本地 ${p.deletes_local} 个（本地共 ${p.local_count} 个）· 无变化 ${p.unchanged} 个${est}`,
+              "本地多出的文件会移入 .qb/trash/（可手动恢复），未同步的本地改动会丢失。继续？",
+            ];
+        if (!window.confirm(lines.join("\n"))) return;
+      }
+      await startSync(fullCheck, direction);
     } catch (e) {
       setSyncMsg(`同步启动失败：${e}`);
     }
@@ -724,6 +765,40 @@ export default function SettingsModal({
               )}
             </div>
 
+            <div className="space-y-1">
+              <span className="text-xs text-stone-600">同步方向</span>
+              <div className="flex items-center gap-1 flex-wrap">
+                {([
+                  ["merge", "双向合并"],
+                  ["push", "以本地为准"],
+                  ["pull", "以远端为准"],
+                ] as [SyncDirection, string][]).map(([d, label]) => (
+                  <button
+                    key={d}
+                    onClick={() => setDirection(d)}
+                    disabled={sync.running}
+                    className={`px-2.5 py-1 rounded border text-xs disabled:opacity-50 ${
+                      direction === d
+                        ? "border-blue-600 bg-blue-50 text-blue-700"
+                        : "border-stone-300 hover:bg-stone-50"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-stone-400">
+                {direction === "merge" &&
+                  "双向合并（默认）：按修改时间新者胜，两端都改过的文件双份保留；删除不传播——本地删掉的题目下次同步仍会被拉回。想让删除生效请用下面两个镜像方向。"}
+                {direction === "push" &&
+                  "以本地为准：把本地改动全部上传，并删除远端多出的文件（本地删过的题目由此在云端消失）。适合「本地是权威版本」的场景。"}
+                {direction === "pull" &&
+                  "以远端为准：把远端内容全部拉下，并删除本地多出的文件（移入 .qb/trash/ 可恢复）。适合「回退本地改动」或「新设备对齐云端」。"}
+                {direction !== "merge" &&
+                  " 镜像方向会先预览删除数量并请你确认；删除超过对侧文件总数 50% 时自动中止。"}
+              </p>
+            </div>
+
             <label className="flex items-center gap-2 text-xs cursor-pointer">
               <input
                 type="checkbox"
@@ -742,17 +817,17 @@ export default function SettingsModal({
             </label>
             <p className="text-xs text-stone-400">
               首次全量上传可能较大（题库含图片时几百 MB，注意服务商流量限制）。同步期间请勿同时编辑题目。
-              策略：按修改时间新者胜；两端都改过的文件双份保留（远端副本存为 *.qvconflict-时间戳，本地副本在 .qb/conflicts/ 下）；
-              删除不传播。`.qb/` 索引与锁文件不参与同步。每个题库同步为「远程目录」下的同名子文件夹（如 /QuestionVault/Test）；远程目录不要包含地址里的 /dav。
+              双向合并时两端都改过的文件双份保留（远端副本存为 *.qvconflict-时间戳，本地副本在 .qb/conflicts/ 下）。
+              `.qb/` 索引与锁文件不参与同步。每个题库同步为「远程目录」下的同名子文件夹（如 /QuestionVault/Test）；远程目录不要包含地址里的 /dav。
               题库同步只处理题目文件，不会读取或改动 settings.json；应用设置请用下方「拉取/上传」按钮单独同步。
             </p>
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={doSync}
-                disabled={sync.running}
+                disabled={sync.running || previewBusy}
                 className="px-3 py-1.5 rounded bg-blue-600 text-white text-xs hover:bg-blue-500 disabled:opacity-50"
               >
-                {sync.running ? "同步中…" : "立即同步"}
+                {sync.running ? "同步中…" : previewBusy ? "预览中…" : "立即同步"}
               </button>
               {sync.running && (
                 <button
@@ -774,6 +849,8 @@ export default function SettingsModal({
                 {sync.last.ok ? (
                   <p className="text-emerald-600">
                     同步完成{sync.last.auto_check ? "（含每日自动校验）" : ""}：上传 {sync.last.uploaded ?? 0} · 下载 {sync.last.downloaded ?? 0} · 无变化 {sync.last.unchanged ?? 0}
+                    {!!sync.last.deleted_remote && <> · 删除远端 {sync.last.deleted_remote}</>}
+                    {!!sync.last.deleted_local && <> · 删除本地 {sync.last.deleted_local}（在 .qb/trash/）</>}
                   </p>
                 ) : (
                   <p className="text-red-600">{sync.last.cancelled ? "已取消" : `同步失败：${sync.last.error}`}</p>
@@ -834,18 +911,31 @@ export default function SettingsModal({
           </div>
         )}
 
+        {/* ================= 题库管理 ================= */}
+        {tab === "vaults" && (
+          <VaultManagerTab currentPath={currentVaultPath} onOpenVault={onOpenVault} />
+        )}
+
         {/* ================= 模版（v0.30.4 从试卷管理迁入） ================= */}
         {tab === "templates" && <TemplateManagerTab />}
         </div>
       </div>
 
       <div className="flex gap-2 px-4 py-3 border-t border-stone-200 shrink-0">
-        <button onClick={save} className="px-4 py-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500">
-          保存
-        </button>
-        <button onClick={onClose} className="px-4 py-2 rounded border border-stone-300 text-sm hover:bg-stone-50">
-          取消
-        </button>
+        {tab === "vaults" ? (
+          <button onClick={onClose} className="px-4 py-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500">
+            完成
+          </button>
+        ) : (
+          <>
+            <button onClick={save} className="px-4 py-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500">
+              保存
+            </button>
+            <button onClick={onClose} className="px-4 py-2 rounded border border-stone-300 text-sm hover:bg-stone-50">
+              取消
+            </button>
+          </>
+        )}
       </div>
     </DraggableModal>
   );
