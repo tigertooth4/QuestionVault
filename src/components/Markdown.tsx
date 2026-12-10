@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import katex from "katex";
 import { fromHtmlIsomorphic } from "hast-util-from-html-isomorphic";
 import { toText } from "hast-util-to-text";
@@ -10,6 +8,15 @@ import { SKIP, visitParents } from "unist-util-visit-parents";
 import { visit } from "unist-util-visit";
 import "katex/dist/katex.min.css";
 import { api } from "../lib/api";
+import { QV_REMARK_PLUGINS } from "../lib/qvMarkdown";
+import { QV_KATEX_MACROS } from "../lib/katexMacros";
+import {
+  bareTexRenders,
+  convertBracketDelimiters,
+  convertParenDelimiters,
+  DISPLAY_ONLY_ENV_RE,
+  mapTexEnvironments,
+} from "../lib/qvMath";
 
 /** 图片作用域：题库题按 id 读（read_question_asset），待入库题按 batch+题目目录读。 */
 export interface ImageScope {
@@ -110,9 +117,12 @@ function TikzBlock({ source, lite }: { source: string; lite: boolean }) {
 }
 
 /**
- * 定界符归一化：AI 转写常输出 LaTeX 原生定界符 \(...\) 与 \[...\]，
- * 而 remark-math 只认 $...$ / $$...$$。按"配对"替换，避免只换单边定界符
- * 遇到不配对文本时错位。剩余无法配对的定界符原样保留（显示为文字）。
+ * 定界符归一化（v0.46.0 起瘦身）：只保留 remark-math 解析「前」必须完成的
+ * 结构性修复——\(...\)/\[...\] 定界符转换（行级/段落块级配平，见 qvMath.ts）、
+ * 同行 $$...$$ 摊平、跨行 $ 拼回、行尾 $$ 补齐、落单 $ 闭合、裸 \command 段
+ * KaTeX 探针包裹。这些无法后移到 mdast 层：remark-parse 会把 \( \[ 当字符转义
+ * 吞掉反斜杠，且解析后文本节点被切碎、跨行语义不复存在。
+ * $ 兜底抢救（原 remarkRescueDollarMath）已并入 remarkQvMathNormalize（mdast 层）。
  */
 /** 行内单个 $（排除 $$ 定界符）的个数。 */
 function countSingleDollars(line: string): number {
@@ -124,9 +134,7 @@ function countSingleDollars(line: string): number {
 }
 
 export function normalizeTexDelimiters(body: string): string {
-  const s0 = body
-    .replace(/\\\[([\s\S]*?)\\\]/g, (_, inner: string) => `\n$$\n${inner.trim()}\n$$\n`)
-    .replace(/\\\(([\s\S]*?)\\\)/g, (_, inner: string) => `$${inner}$`)
+  const s0 = convertBracketDelimiters(convertParenDelimiters(body))
     // OCR 常把 $$...$$ 写在同一行（定界符与内容同行）。remark-math 会把这种
     // $$...$$ 解析成行内数学，align/gather 等显示环境在行内模式直接报错；
     // 摊成块级形式（$$ 独占一行）保证按行间公式解析与渲染。
@@ -295,80 +303,6 @@ function wrapBareTexSegments(line: string): string {
   return result;
 }
 
-/** KaTeX 宽松模式试渲染（strict:ignore 容忍中文等 unicode；只要求结构完整）。
- *  align、gathered 等环境只在 display 模式可用，所以同时开 displayMode 试一次。 */
-function bareTexRenders(tex: string): boolean {
-  for (const displayMode of [false, true]) {
-    try {
-      katex.renderToString(tex, { strict: "ignore", displayMode, throwOnError: true });
-      return true;
-    } catch {
-      // 继续尝试下一模式
-    }
-  }
-  return false;
-}
-
-/**
- * v0.26.12 对解析后的 math/inlineMath 节点做内容修复：
- * 1) 节点值含 $：OCR 把两个公式写进一对定界符（"设 $A$ 在 $B$"），切成两个公式；
- * 2) 节点值含裸 \command：把连续命令段合并包 $...$（对 69.4% "$yu_x+xu_y=\frac{x}{y} u$" 这类
- *    公式内部混入第二段命令的修复）。
- */
-export function fixMathNodeValue(v: string): string {
-  // align/gather 等显示环境只能在 display 模式渲染；只试 inline 会把本可渲染的
-  // 公式误判为"坏公式"进入下面的修复分支，反而改坏内容。
-  const render = (s: string) => {
-    for (const displayMode of [false, true]) {
-      try {
-        katex.renderToString(s, { throwOnError: true, displayMode });
-        return true;
-      } catch {
-        // 尝试下一模式
-      }
-    }
-    return false;
-  };
-  if (render(v)) return v;
-
-  // 1) 段内 $ 切成多个公式
-  if (v.includes("$")) {
-    const parts = v.split("$").map((p) => p.trim()).filter(Boolean);
-    if (parts.length > 1 && parts.every((p) => bareTexRenders(p))) return parts.join(" $ ");
-  }
-
-  // 2) 裸 \command 段：合并连续命令段后整体包裹
-  if (/\\[a-zA-Z]/.test(v)) {
-    const cmdGroupRe = /(?:\\[a-zA-Z]+(?:\{[^{}]*\})?|\\.)/g;
-    const groups: [number, number][] = [];
-    let m: RegExpExecArray | null;
-    while ((m = cmdGroupRe.exec(v)) !== null) groups.push([m.index, m.index + m[0].length]);
-    if (groups.length > 0) {
-      const merged: [number, number][] = [];
-      let cur: [number, number] = [...groups[0]];
-      for (let i = 1; i < groups.length; i++) {
-        if (groups[i][0] - cur[1] <= 1) cur[1] = groups[i][1];
-        else {
-          merged.push(cur);
-          cur = [...groups[i]];
-        }
-      }
-      merged.push(cur);
-      let result = "";
-      let pos = 0;
-      for (const [s, e] of merged) {
-        result += v.slice(pos, s);
-        const seg = v.slice(s, e);
-        result += bareTexRenders(seg) ? `$${seg}$` : seg;
-        pos = e;
-      }
-      result += v.slice(pos);
-      if (render(result)) return result;
-    }
-  }
-  return v;
-}
-
 /**
  * v0.26.11 公式矫正器（编辑器「矫正公式」按钮用，也可渲染前兜底调用）：
  * 修 OCR/LLM 转写造成的常见 LaTeX 结构性错误——
@@ -455,68 +389,6 @@ export function fixTexFormula(tex: string): string | null {
 }
 
 /**
- * 多行公式环境行距加宽：KaTeX 的 cases/aligned 等环境行距只按内容高度排，
- * 分数（尤其 \dfrac）较高的行在 13-15px 字号下会与下一行相触（像素取整吃掉
- * 间隙）；下方 .mfrac transform 修复又向下逃逸 3px。CSS 改不了 KaTeX 内部
- * 行偏移（JS 算好的固定值），但可以在源码里给裸 `\\` 行分隔符注入可选间距
- * `\\[0.7em]`（KaTeX 支持），这是真正的布局间距，能被 vlist 行偏移吸收。
- * 已带间距的 `\\[6pt]` 与下一行以 `[` 开头的情况不碰。
- */
-const ARRAY_ENV =
-  "cases|align|aligned|alignat|gathered|array|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|Bmatrix";
-const ARRAY_RE = new RegExp(`\\\\begin\\{(${ARRAY_ENV})\\}([\\s\\S]*?)\\\\end\\{\\1\\}`, "g");
-
-export function loosenArrayRows(tex: string): string {
-  return tex.replace(ARRAY_RE, (_all, env: string, inner: string) => {
-    const loosened = inner.replace(/\\\\(?!\[)/g, "\\\\[0.7em]");
-    return `\\begin{${env}}${loosened}\\end{${env}}`;
-  });
-}
-
-/**
- * KaTeX 0.19 不支持的 amsmath 显示环境映射到等效环境（否则整段红字报
- * "No such environment"）：flalign、eqnarray → aligned；multline → gathered。
- * align、alignat、gather 系列本身受支持，仅在行内模式受限（见 rehypeKatexQv）。
- */
-const TEX_ENV_ALIASES: Record<string, string> = {
-  flalign: "aligned",
-  "flalign*": "aligned",
-  eqnarray: "aligned",
-  "eqnarray*": "aligned",
-  multline: "gathered",
-  "multline*": "gathered",
-};
-
-/** begin/end 成对改名，保持环境参数（如 alignat 的 {列数}）原样。 */
-export function mapTexEnvironments(tex: string): string {
-  return tex.replace(/\\(begin|end)\{([a-zA-Z*]+)\}/g, (all, cmd: string, env: string) => {
-    const alias = TEX_ENV_ALIASES[env];
-    return alias ? `\\${cmd}{${alias}}` : all;
-  });
-}
-
-/** 只能在 display 模式渲染的环境：被解析成行内数学时须强制按行间公式渲染。 */
-const DISPLAY_ONLY_ENV_RE =
-  /\\begin\{(align|align\*|alignat|alignat\*|gather|gather\*|flalign|flalign\*|eqnarray|eqnarray\*|multline|multline\*)\}/;
-
-/**
- * 数学符号渲染纠偏：
- * 1. KaTeX 0.19 的 \neq/\ne 在 HTML 分支是 \html@mathml{\not=}{…} 组合式实现
- *    （零宽 rlap 盒叠斜杠），该定位在 macOS WKWebView 上会失效、斜杠独立占宽
- *    把等号挤开——统一换成字面 ≠（KaTeX_Main 单字形，无叠加定位）。
- * 2. OCR/LLM 常把 ≠ 识别成字面 "/="、≤ ≥ 识别成 "<=" ">="。字面 "/=" 只在
- *    "独立成符"上下文里才是 ≠ 残骸——前面是空白/右括号、后面是空白/左括号/数字；
- *    前面是字母的 a/b=c（除法接等号）不动。
- */
-export function fixOcrMathOps(tex: string): string {
-  return tex
-    .replace(/\\neq\b|\\ne\b|\\not\s*=(?!=)/g, "≠")
-    .replace(/(?:^|(?<=[\s)\]}]))\/=(?=[\s([{0-9]|$)/g, "≠")
-    .replace(/<=/g, "\\le ")
-    .replace(/>=/g, "\\ge ");
-}
-
-/**
  * v0.27.1 rehype 清理：题库正文可能来自 AI 转写/外部导入，其中内嵌原始 HTML
  * （table/span/sub 等，rehype-raw 放行后正常排版）。这里把真正危险的部分剥掉：
  * script/iframe/object/embed/form 等可执行/可外联的标签直接删除，所有 on* 事件
@@ -543,57 +415,6 @@ export function rehypeQvSanitize() {
         const v = props[key];
         if (typeof v === "string" && /^\s*javascript\s*:/i.test(v)) delete props[key];
       }
-    });
-  };
-}
-
-/** remark 插件：对每个数学节点做规范化（须在 remarkMath 之后）。 */
-function remarkLoosenArrays() {
-  return (tree: Parameters<typeof visit>[0]) => {
-    visit(tree, ["math", "inlineMath"], (node) => {
-      const n = node as { value?: string };
-      if (typeof n.value === "string") {
-        // 先映射不支持的显示环境，再内容修复（段内 $ 拆分、裸命令合并包裹），最后既有规范化
-        n.value = fixOcrMathOps(loosenArrayRows(fixMathNodeValue(mapTexEnvironments(n.value))));
-      }
-    });
-  };
-}
-
-/**
- * remark 插件：兜底抢救"落单的 $...$ 公式"。
- * remark-math 的 $ 配对规则很严格（定界符 $ 后不能紧跟空格/数字、内部不能有空行等），
- * AI 转写/OCR 出来的公式只要踩一条就整段退回纯文本，列表里出现大段未渲染的 $...$。
- * 这里在纯文本节点里二次扫描：成对的 $...$ 且内容含 LaTeX 命令（\command）时，
- * 就地拆成 inlineMath 节点交给 KaTeX；纯价格类文本（$5..$10，无反斜杠）不碰。
- */
-export function remarkRescueDollarMath() {
-  return (tree: Parameters<typeof visit>[0]) => {
-    visit(tree, "text", (node, index, parent) => {
-      const n = node as { value?: string };
-      const p = parent as { children?: unknown[] } | undefined;
-      if (typeof n.value !== "string" || !n.value.includes("$") || !p?.children || index == null) return;
-      const re = /\$([^$\n]+?)\$/g;
-      if (!re.test(n.value)) return;
-      re.lastIndex = 0;
-      const parts: unknown[] = [];
-      let last = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(n.value)) !== null) {
-        const inner = m[1];
-        if (!/\\[a-zA-Z]/.test(inner)) continue; // 无 LaTeX 命令：疑似金额，跳过
-        if (m.index > last) parts.push({ type: "text", value: n.value.slice(last, m.index) });
-        parts.push({
-          type: "inlineMath",
-          value: fixOcrMathOps(loosenArrayRows(inner)),
-          data: { hName: "code", hProperties: { className: ["language-math", "math-inline"] } },
-        });
-        last = m.index + m[0].length;
-      }
-      if (parts.length === 0) return;
-      if (last < n.value.length) parts.push({ type: "text", value: n.value.slice(last) });
-      p.children.splice(index, 1, ...(parts as never[]));
-      return index; // 重扫 splice 进来的节点（它们是新对象，不再含 $$）
     });
   };
 }
@@ -727,7 +548,8 @@ export default function Markdown({
         // 来自自家解析（data URL）或 vault 内相对路径，javascript: 链接已由
         // rehypeQvSanitize 剔除，这里放行全部 URL
         urlTransform={(url) => url}
-        remarkPlugins={[remarkGfm, remarkMath, remarkLoosenArrays, remarkRescueDollarMath]}
+        // v0.46.0 固定插件清单集中在 src/lib/qvMarkdown.ts（GFM 与 Rust 导出侧对账用）
+        remarkPlugins={QV_REMARK_PLUGINS}
         rehypePlugins={[
           // v0.27.1 AI 转写常把题目里的表格/上下标写成原始 HTML（<table>/<sub>…），
           // react-markdown 默认转义成纯文本；rehype-raw 放行后排版正常，
@@ -741,13 +563,9 @@ export default function Markdown({
               strict: false,
               trust: false,
               // v0.24.4 KaTeX 未内置的常用算子宏（教材常用 \diver/\rot/\bm 等，
-              // 缺了会整段渲染成红色错误源码）：映射到等效内置命令
-              macros: {
-                "\\diver": "\\operatorname{div}",
-                "\\rot": "\\operatorname{rot}",
-                "\\grad": "\\operatorname{grad}",
-                "\\bm": "\\boldsymbol",
-              } as katex.KatexOptions["macros"],
+              // 缺了会整段渲染成红色错误源码）：映射到等效内置命令。
+              // v0.46.0 宏表外置到 src/lib/katexMacros.ts（新增宏先跑探针再合入）
+              macros: QV_KATEX_MACROS,
             },
           ],
         ]}

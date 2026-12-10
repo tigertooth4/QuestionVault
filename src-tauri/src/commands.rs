@@ -1454,6 +1454,8 @@ pub fn export_exam_cmd(
         .filter(|s| !s.trim().is_empty())
         .map(std::path::PathBuf::from);
     let template_name = template.filter(|s| !s.trim().is_empty());
+    // v0.46.0 GFM 能力矩阵对账的导出警告（随 exam-export-done 推给前端展示）
+    let mut warnings: Vec<String> = Vec::new();
     let (tex_path, pdf_dir, exam_name) = state.with_vault(|v, _| {
         let mode = if with_answers { ExamMode::WithAnswers } else { ExamMode::QuestionsOnly };
         // 读本卷自定义输出目录（前端未传时兜底）
@@ -1479,7 +1481,7 @@ pub fn export_exam_cmd(
                 template_name.as_deref().unwrap_or_default(),
             );
         }
-        let path = export::export_exam(v, &exam_id, mode, effective.as_deref(), tpl_text.as_deref())?;
+        let path = export::export_exam(v, &exam_id, mode, effective.as_deref(), tpl_text.as_deref(), &mut warnings)?;
         // v0.36.0 自定义模板的附属文件（.cls/.sty/.bst）展开到试卷目录，
         // tectonic 编译时才能找到 \documentclass{自定义类}
         if let Some(name) = template_name.as_deref() {
@@ -1503,6 +1505,7 @@ pub fn export_exam_cmd(
                 "ok": report.ok,
                 "message": report.message,
                 "pdf_path": report.pdf_path,
+                "warnings": warnings,
             }),
         );
     });

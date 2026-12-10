@@ -5,7 +5,19 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.45.13
+## 当前版本：v0.46.0
+
+### v0.46.0（2026-12-09）Markdown 渲染改进：公式补丁链收敛 + GFM 导出对账
+> 按《QuestionVault-Markdown渲染改进方案.md》（对 AFFiNE/BlockSuite 调研结论）分阶段实施；P3（列表截断改 mdast 块边界切）收益中等且涉及索引重建语义，本次未做，留待单独评估。
+
+- **P0 公式补丁链收敛**：新增 `src/lib/remarkQvMathNormalize.ts`（mdast 层），原 `remarkRescueDollarMath` 并入；rescued 公式现在同样套用完整内容修复管线（环境映射 → 节点修复 → 行距加宽 → 符号纠偏，修复原插件 rescued 节点遗漏 `mapTexEnvironments` 的缺口）
+- **跨表格单元格安全**：`\(...\)` 定界符改为「行级 + 表格单元格边界感知」配平（`qvMath.ts`），`\(a\) | b\)` 这类跨单元格残留不再被粘成公式；`\[...\]` 改为「连续非空行块」内配平，跨段落不粘合
+- **P1 GFM 能力矩阵对账**（借鉴 AFFiNE `gfm.ts` 显式清单）：前端 remark 插件清单集中在 `src/lib/qvMarkdown.ts`；Rust `md_to_tex` 顶部声明同一张矩阵——表格/删除线/任务列表/脚注/自动链接五类「渲染✓ 导出✗」语法导出时**警告而非静默降级**：导出页显示 amber 警告块、试卷目录写 `<卷名>_导出警告.txt` 旁车文件、`exam-export-done` 事件携带 warnings
+- **P2 KaTeX 宏表外置**：`\diver/\rot/\grad/\bm` 宏移到 `src/lib/katexMacros.ts`；README 运维说明：遇红色公式先用 `node --input-type=module -e "import katex from 'katex'; ..."` 探针确认「KaTeX 不支持该命令」再加宏映射
+- **工程结构**：纯文本公式修复函数集中到 `src/lib/qvMath.ts`（Markdown 渲染 / mdast 插件 / 编辑器矫正三处共用，消除循环引用风险）；新增 vitest 前端测试（12 例：价格文本不救、跨单元格不粘合、$ 后空格公式提升、环境映射等）
+- **顺手修复上游编译错误**：`std::fs::set_times` 自由函数至今 nightly-only（v0.44.11 引入），stable 工具链编译失败——两处改用稳定的 `File::set_modified`（Rust 1.75+）
+- 明确不做（按方案）：不引入 BlockSuite/Yjs；不换 MathJax；不动 `list_body` 索引语义；`$` 奇偶性截断不变式、KaTeX 20px 最小字号均保留
+- 验证：`cargo test` core 全绿（新增 `gfm_unsupported_syntaxes_warn`）、前端 vitest 12 例通过、`tsc`、vite build
 
 ### v0.45.13（2026-12-06）iPad 三栏布局与题目操作栏
 - **iPad 章节栏改为常驻分栏**：章节筛选项固定在题目列表左侧，不再以浮层遮罩覆盖题目列表
@@ -1540,11 +1552,24 @@ SQLite FTS5 自带 unicode61 对中文按"整段连续汉字"建词，单字检�
 ## 开发
 
 ```bash
-cargo test -p quizvault-core   # 核心库单元测试（16 个）
+cargo test -p quizvault-core   # 核心库单元测试
+npx vitest run                 # 前端 remark 插件测试（src/lib/*.test.ts）
 npm run typecheck              # 前端类型检查
 ```
 
 架构：`core/` 是纯 Rust 核心库（不依赖 Tauri，可单独测试），`src-tauri/` 是薄命令层，`src/` 是 React 19 + Tailwind 4 前端。
+
+### 运维说明：遇到红色公式
+
+红色 `katex-error` = KaTeX 不认识公式里的某条命令（不是语法高亮）。排查顺序：
+
+1. 先用探针确认是「命令不支持」还是「结构错误」：
+   ```bash
+   node --input-type=module -e "import katex from 'katex'; console.log(katex.renderToString('\\\\bm{x}'))"
+   ```
+   探针能渲染 → 结构问题，走 `fixTexFormula`（编辑器「矫正公式」）；探针报 undefined control sequence → 宏表加映射。
+2. 教材宏（如 `\diver/\rot/\grad/\bm`）在 `src/lib/katexMacros.ts` 集中维护，新增宏必须先用上面的探针验证「映射后的命令 KaTeX 内置支持」再合入。
+3. 不改渲染器的其他红线：不换 MathJax；`\neq` 复合字形折回（WKWebView 下 "/ ="）由 `rehypeKatexQv` 处理，勿在源文里换写法。
 
 ## License
 

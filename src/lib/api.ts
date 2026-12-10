@@ -172,6 +172,8 @@ export interface ExportDone {
   ok: boolean;
   message: string;
   pdf_path: string | null;
+  /** v0.46.0 GFM 能力矩阵对账的导出警告（渲染✓ 导出✗ 的 Markdown 语法，见 core/export.rs 矩阵） */
+  warnings?: string[];
 }
 
 /** v0.38.3 导出页「编译」按钮完成事件载荷（手动重编译，不属于任何试卷导出） */

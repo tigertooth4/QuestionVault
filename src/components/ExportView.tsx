@@ -44,7 +44,7 @@ export default function ExportView({
   const [exporting, setExporting] = useState(false);
   /** 最近一次导出的结果 */
   const [texPath, setTexPath] = useState<string | null>(null);
-  const [pdfMsg, setPdfMsg] = useState<{ ok: boolean; message: string; pdf_path: string | null } | null>(null);
+  const [pdfMsg, setPdfMsg] = useState<{ ok: boolean; message: string; pdf_path: string | null; warnings?: string[] } | null>(null);
   /** v0.31.2 选中的 LaTeX 模版的样张首页缩略图（data URL；无样张/内置模版为 null） */
   const [tplPreview, setTplPreview] = useState<string | null>(null);
   /** v0.31.3 生成的 LaTeX 源码：savedSource = 磁盘上已保存的内容，texDraft = 编辑中的内容 */
@@ -126,7 +126,7 @@ export default function ExportView({
     let off: (() => void) | undefined;
     void onExportDone((d) => {
       if (examId && d.exam_id !== examId) return;
-      setPdfMsg({ ok: d.ok, message: d.message, pdf_path: d.pdf_path });
+      setPdfMsg({ ok: d.ok, message: d.message, pdf_path: d.pdf_path, warnings: d.warnings });
     }).then((f) => (off = f));
     return () => off?.();
   }, [examId]);
@@ -702,6 +702,18 @@ export default function ExportView({
                   }`}
                 >
                   {pdfMsg.ok ? `PDF 已生成：${pdfMsg.pdf_path ?? ""}` : `PDF 编译失败：${pdfMsg.message}`}
+                </div>
+              )}
+              {/* v0.46.0 GFM 能力矩阵对账：渲染✓ 导出✗ 的 Markdown 语法警告（不静默降级；
+                  同内容也写进试卷目录的 <卷名>_导出警告.txt） */}
+              {pdfMsg?.warnings && pdfMsg.warnings.length > 0 && (
+                <div className="text-xs rounded p-2 mt-2 bg-amber-50 text-amber-700">
+                  <div className="font-medium mb-1">导出警告（{pdfMsg.warnings.length} 条，渲染预览不受影响）：</div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {pdfMsg.warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
               {!pdfMsg && <div className="text-xs text-stone-400 mt-2">PDF 编译中（tectonic 后台运行，完成后自动回显）…</div>}

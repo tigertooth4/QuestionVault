@@ -850,9 +850,13 @@ impl DavClient {
         }
         fs::write(local_path, &bytes)
             .with_context(|| format!("写入文件失败：{}", local_path.display()))?;
-        // v0.44.11：filetime 弃用，换 std::fs::set_times（Rust 1.75+）
+        // v0.44.11：filetime 弃用，换 std 内置 set_modified（File::set_modified，
+        // Rust 1.75+ 稳定；注意 std::fs::set_times 自由函数至今 nightly-only，不能用）
         let t = UNIX_EPOCH + Duration::from_secs(mtime_secs.max(0) as u64);
-        let _ = fs::set_times(local_path, fs::FileTimes::new().set_modified(t)); // 回写失败不阻断
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .open(local_path)
+            .and_then(|f| f.set_modified(t)); // 回写失败不阻断
         Ok(())
     }
 

@@ -1136,7 +1136,12 @@ mod tests {
         .unwrap();
         let cur = fs::metadata(&qpath).unwrap().modified().unwrap();
         let bumped = cur + std::time::Duration::from_secs(2);
-        fs::set_times(&qpath, fs::FileTimes::new().set_modified(bumped)).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&qpath)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
         let stats = v.scan().unwrap();
         assert_eq!(stats.question_count, 1);
         let rec = db.get_question("q0001").unwrap().unwrap();

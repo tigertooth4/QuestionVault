@@ -220,20 +220,85 @@ pub fn split_answer(body: &str) -> (String, String) {
     (body.trim().to_string(), String::new())
 }
 
-/// 极简 Markdown → LaTeX 转换（覆盖题库正文的常用子集）。
-/// tikz 代码块原样输出；图片复制到 files/ 目录并转 \includegraphics。
-/// img_prefix：图片在 .tex 相对路径里的目录前缀（v0.30.0；此前只写文件名，
-/// tectonic 编译时按 .tex 所在目录找图，找不到就整卷编译失败、PDF 不出现）。
+/// GFM 警告去重标记（每类语法整份试卷只警告一次）。
+#[derive(Default)]
+struct GfmSeen {
+    table: bool,
+    strike: bool,
+    task: bool,
+    footnote: bool,
+    autolink: bool,
+}
+
+/// 检测一行里的 GFM 语法（v0.46.0 能力矩阵对账：渲染✓ 导出✗ 的语法要警告）。
+/// 表格分隔行（|---|---|）与表体行都算表格；只含表格分隔符的行才算分隔行。
+fn check_gfm_line(line: &str, seen: &mut GfmSeen, warnings: &mut Vec<String>) {
+    if !seen.table {
+        let is_delim = line.contains('|')
+            && line.contains('-')
+            && line
+                .chars()
+                .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'));
+        if line.starts_with('|') || is_delim {
+            seen.table = true;
+            warnings.push(
+                "Markdown 表格（| … |）：导出暂不支持，已按普通文本输出（渲染预览正常；支持计划中）"
+                    .to_string(),
+            );
+        }
+    }
+    if !seen.strike && line.contains("~~") {
+        seen.strike = true;
+        warnings
+            .push("删除线（~~x~~）：导出暂不支持，原样输出（渲染预览正常；支持计划中）".to_string());
+    }
+    if !seen.task && (line.starts_with("- [") || line.starts_with("* [")) {
+        seen.task = true;
+        warnings.push(
+            "任务列表（- [x]）：导出暂不支持，已按普通列表项输出（拟映射 $\\square$/$\\blacksquare$，计划中）"
+                .to_string(),
+        );
+    }
+    if !seen.footnote && line.contains("[^") {
+        seen.footnote = true;
+        warnings
+            .push("脚注（[^1]）：导出暂不支持，原样输出（渲染预览正常；支持计划中）".to_string());
+    }
+    if !seen.autolink
+        && (line.contains("<http://")
+            || line.contains("<https://")
+            || line.contains("http://")
+            || line.contains("https://")
+            || line.contains("www."))
+    {
+        seen.autolink = true;
+        warnings
+            .push("自动链接（URL）：导出暂不支持超链接，原样输出（渲染预览正常；支持计划中）".to_string());
+    }
+}
+
+/// GFM 导出能力矩阵（v0.46.0，与前端 src/lib/qvMarkdown.ts 的渲染清单对账；
+/// 改进方案 P1：「能预览但导出丢结构」的语法必须警告，不静默降级）：
+/// | 语法            | 前端渲染 | 本导出器                               |
+/// |----------------|---------|----------------------------------------|
+/// | 表格 \| … \|    | ✓       | ✗ 警告 + 按普通文本输出（计划中）       |
+/// | 删除线 ~~x~~    | ✓       | ✗ 警告 + 原样输出（计划中）            |
+/// | 任务列表 - [x]  | ✓       | ✗ 警告 + 按普通列表项输出（拟映射 □/■） |
+/// | 脚注 [^1]       | ✓       | ✗ 警告 + 原样输出（计划中）            |
+/// | 自动链接 <url>  | ✓       | ✗ 警告 + 原样输出（计划中）            |
 fn md_to_tex(
     md: &str,
     qdir: Option<&Path>,
     files_dir: Option<&Path>,
     img_prefix: &str,
     img_counter: &mut u32,
+    warnings: &mut Vec<String>,
 ) -> Result<String> {
     let mut out = String::new();
     let mut in_tikz = false;
     let mut in_display_math = false;
+    // GFM 警告去重（每类只报一次，避免上百行表格刷爆警告文件）
+    let mut gfm_seen = GfmSeen::default();
 
     for line in md.lines() {
         let trimmed = line.trim();
@@ -300,6 +365,9 @@ fn md_to_tex(
                 }
             }
         }
+        // v0.46.0 GFM 能力矩阵对账：不支持语法的行记录警告（去重），不静默降级。
+        // 注意在代码块/图片分支之后检测（ fenced 代码内容与图片地址不算 GFM 降级）。
+        check_gfm_line(trimmed, &mut gfm_seen, warnings);
         if let Some(rest) = trimmed.strip_prefix("### ") {
             out.push_str(&format!("\\paragraph{{{}}}", inline_tex(rest)));
         } else if let Some(rest) = trimmed.strip_prefix("## ") {
@@ -535,6 +603,7 @@ pub fn export_exam(
     mode: ExamMode,
     out_dir: Option<&Path>,
     template: Option<&str>,
+    warnings: &mut Vec<String>,
 ) -> Result<PathBuf> {
     let db = vault.open_index()?;
     let exams = db.list_exams()?;
@@ -551,6 +620,7 @@ pub fn export_exam(
         template,
         &exam.scores,
         &exam.overrides,
+        warnings,
     )
 }
 
@@ -561,6 +631,8 @@ pub fn export_exam(
 /// `% ==QUESTION==`/`% ==ANSWER==` 段定义每题包裹代码（题目级通配符见 substitute 调用处）。
 /// 旧模板（无段标记、无 `__QUESTIONS__`）完全兼容：题目按内置格式插入 `\end{document}` 之前。
 /// scores：每题分值（空串 = 未设定），有值时优先于题目自带 score 写进题头。
+/// warnings：GFM 能力矩阵对账的导出警告（v0.46.0，见 md_to_tex 顶部矩阵）；
+/// 非空时会在试卷目录写一份 `<卷名>_导出警告.txt` 旁车文件，调用方也应展示给用户。
 pub fn export_named(
     vault: &Vault,
     name: &str,
@@ -570,6 +642,7 @@ pub fn export_named(
     template: Option<&str>,
     scores: &[String],
     overrides: &std::collections::BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
 ) -> Result<PathBuf> {
     let db = vault.open_index()?;
     let records = load_questions(&db, question_ids)?;
@@ -630,6 +703,7 @@ pub fn export_named(
             Some(&files_dir),
             &img_prefix,
             &mut img_counter,
+            warnings,
         )?;
         let ans_tex = if mode == ExamMode::WithAnswers && !answer.is_empty() {
             md_to_tex(
@@ -638,6 +712,7 @@ pub fn export_named(
                 Some(&files_dir),
                 &img_prefix,
                 &mut img_counter,
+                warnings,
             )?
         } else {
             String::new()
@@ -716,6 +791,16 @@ pub fn export_named(
 
     let tex_path = exam_dir.join(format!("{safe_name}.tex"));
     fs::write(&tex_path, tex)?;
+
+    // v0.46.0 GFM 能力矩阵对账：有导出警告时写旁车文件（渲染✓ 导出✗ 的语法不静默降级）
+    if !warnings.is_empty() {
+        let warn_path = exam_dir.join(format!("{safe_name}_导出警告.txt"));
+        let mut content = String::from("本次导出的 Markdown 语法降级警告（前端渲染正常，LaTeX 导出暂不支持）：\n\n");
+        for (i, w) in warnings.iter().enumerate() {
+            content.push_str(&format!("{}. {}\n", i + 1, w));
+        }
+        let _ = fs::write(&warn_path, content);
+    }
 
     Ok(tex_path)
 }
@@ -1260,6 +1345,7 @@ mod tests {
             None,
             "",
             &mut n,
+            &mut Vec::new(),
         )
         .unwrap();
         assert!(tex.contains("\\draw (0,0)--(1,1);"));
@@ -1476,7 +1562,7 @@ mod tests {
             template: None,
         })
         .unwrap();
-        let tex = export_exam(&vault, "e1", ExamMode::WithAnswers, None, None).unwrap();
+        let tex = export_exam(&vault, "e1", ExamMode::WithAnswers, None, None, &mut Vec::new()).unwrap();
         let text = fs::read_to_string(&tex).unwrap();
         assert!(text.contains("ctexart"));
         // v0.30.0：卷面分值（含小题细分）写进题头
@@ -1484,7 +1570,7 @@ mod tests {
         assert!(text.contains("参考答案"));
         assert!(text.contains("2"));
         // 题目模式不含答案
-        let tex2 = export_exam(&vault, "e1", ExamMode::QuestionsOnly, None, None).unwrap();
+        let tex2 = export_exam(&vault, "e1", ExamMode::QuestionsOnly, None, None, &mut Vec::new()).unwrap();
         let text2 = fs::read_to_string(&tex2).unwrap();
         assert!(!text2.contains("参考答案"));
     }
@@ -1509,13 +1595,14 @@ mod tests {
             None,
             "",
             &mut n,
+            &mut Vec::new(),
         )
         .unwrap();
         assert!(tex.contains("\\[\nf(x)=x^2"), "实际输出：{tex}");
         assert!(tex.contains("\\]"), "实际输出：{tex}");
         assert!(!tex.contains("$$"), "实际输出：{tex}");
         // 独占一行的单行 $$...$$：成对输出
-        let tex2 = md_to_tex("$$a+b$$", None, None, "", &mut n).unwrap();
+        let tex2 = md_to_tex("$$a+b$$", None, None, "", &mut n, &mut Vec::new()).unwrap();
         assert!(tex2.contains("\\[a+b\\]"), "实际输出：{tex2}");
     }
 
@@ -1530,6 +1617,7 @@ mod tests {
             None,
             "",
             &mut n,
+            &mut Vec::new(),
         )
         .unwrap();
         let open = tex.find("\\[").unwrap();
@@ -1545,14 +1633,50 @@ mod tests {
     fn unclosed_display_math_is_closed_defensively() {
         // 奇数个 $$：自动补 \]，不让一个手滑的 $ 废掉整卷
         let mut n = 0;
-        let tex = md_to_tex("$$\nf(x)=1", None, None, "", &mut n).unwrap();
+        let tex = md_to_tex("$$\nf(x)=1", None, None, "", &mut n, &mut Vec::new()).unwrap();
         assert!(tex.contains("\\["));
         assert!(tex.contains("\\]"), "未闭合 $$ 应自动收尾，实际：{tex}");
         let mut n2 = 0;
-        let tex2 = md_to_tex("$$\nf(x)=1\n$$\n\n完毕", None, None, "", &mut n2).unwrap();
+        let tex2 = md_to_tex("$$\nf(x)=1\n$$\n\n完毕", None, None, "", &mut n2, &mut Vec::new()).unwrap();
         // 正常闭合不受影响，且只闭合一次
         assert_eq!(tex2.matches("\\]").count(), 1, "实际：{tex2}");
         assert!(tex2.contains("完毕"));
+    }
+
+    #[test]
+    fn gfm_unsupported_syntaxes_warn() {
+        // v0.46.0 GFM 能力矩阵对账：表格/删除线/任务列表/脚注/自动链接要各报一次警告（去重），
+        // 不静默降级；普通题目不受影响、无警告。
+        let mut warnings = Vec::new();
+        let mut n = 0;
+        let tex = md_to_tex(
+            "| a | b |\n|---|---|\n| 1 | 2 |\n\n~~删除~~ 与 [^1] 见 https://example.com\n\n- [x] 完成任务",
+            None,
+            None,
+            "",
+            &mut n,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 5, "五类 GFM 语法各报一次，实际：{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("表格")));
+        assert!(warnings.iter().any(|w| w.contains("删除线")));
+        assert!(warnings.iter().any(|w| w.contains("任务列表")));
+        assert!(warnings.iter().any(|w| w.contains("脚注")));
+        assert!(warnings.iter().any(|w| w.contains("自动链接")));
+        assert!(tex.contains("1 | 2"), "表格按普通文本输出：{tex}");
+
+        // 去重：再来一行表格不重复警告
+        let mut warnings2 = Vec::new();
+        let mut n2 = 0;
+        md_to_tex("| a |\n| 1 |", None, None, "", &mut n2, &mut warnings2).unwrap();
+        assert_eq!(warnings2.len(), 1, "同类语法只报一次：{warnings2:?}");
+
+        // 纯数学/普通文本：零警告
+        let mut warnings3 = Vec::new();
+        let mut n3 = 0;
+        md_to_tex("设 $x^2$ 则\n\n$$\ny=1\n$$", None, None, "", &mut n3, &mut warnings3).unwrap();
+        assert!(warnings3.is_empty(), "普通题目不应有警告：{warnings3:?}");
     }
 
     #[test]
@@ -1592,6 +1716,7 @@ mod tests {
             None,
             "",
             &mut n,
+            &mut Vec::new(),
         )
         .unwrap();
         for bad in ['；', '。', '，', '＝'] {
