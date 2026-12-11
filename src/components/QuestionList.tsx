@@ -44,7 +44,7 @@ function QuestionRow({
         });
       }}
       title="按住拖动到左侧章节树：放入目录或插到两个条目之间"
-      className={`qv-nosel relative mx-2 my-1.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-shadow ${
+      className={`qv-nosel qv-question-row relative mx-2 my-1.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-shadow ${
         isSelected
           ? "border-blue-200 bg-blue-50/70 shadow-sm ring-1 ring-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:ring-blue-900"
           : "border-stone-200/80 bg-white shadow-sm hover:shadow-md"
@@ -86,8 +86,8 @@ function QuestionRow({
           {q.chapter ?? ""}
         </span>
       </div>
-      {/* 固定高度 ≈ 5 行正文（13px × 1.375 行距 ≈ 89px），条目等高；底部渐隐提示截断 */}
-      <div className="mt-1 h-[5.6rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_86%,transparent)]">
+      {/* 固定高度 ≈ 5 行正文（13px × 1.5 行距 ≈ 96px），条目等高；底部渐隐提示截断 */}
+      <div className="mt-1 h-[6rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_86%,transparent)]">
         <Markdown body={q.body} lite />
       </div>
       {/* v0.42.3 题目编号：右下角「#<id 前 8 位>」深底浅字胶囊（stone-500 底），点击复制完整编号 */}
@@ -196,7 +196,7 @@ export default function QuestionList({
   };
 
   return (
-    <div className="overflow-y-auto h-full bg-white rounded-2xl border border-stone-200/80 shadow-sm" style={{ width, minWidth: 200 }}>
+    <div className="qv-pane overflow-y-auto h-full bg-white rounded-2xl border border-stone-200/80 shadow-sm" style={{ width, minWidth: 200 }}>
       {/* 栏头：全文检索 + 排序（吸顶，滚动不丢） */}
       <div className="sticky top-0 z-10 bg-stone-50/80 backdrop-blur border-b border-stone-200/80 p-2 space-y-1.5">
         <input

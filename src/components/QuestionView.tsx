@@ -280,7 +280,7 @@ export default function QuestionView({
     // 没有「## 答案」分段：保持单滚动区，相似题跟在正文后
     return (
       <div className="flex-1 overflow-y-auto h-full">
-        <div className="max-w-3xl mx-auto px-7 py-6">
+        <div className="qv-detail-content max-w-3xl mx-auto px-7 py-6">
           {metaBar}
           <Markdown body={doc.body} questionId={embedded != null ? null : id} />
           {similarBlock}
@@ -307,14 +307,14 @@ export default function QuestionView({
     <div className="flex-1 flex flex-col h-full min-w-0">
       {/* 题干区：不随答案滚动（自身超高时独立滚） */}
       <div className="flex-none max-h-[55%] overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-7 pt-6 pb-5">
+        <div className="qv-detail-content max-w-3xl mx-auto px-7 pt-6 pb-5">
           {metaBar}
           <Markdown body={stem} questionId={embedded != null ? null : id} />
         </div>
       </div>
 
       {/* 发丝分割线：带「答案」锚点标签 */}
-      <div className="flex-none flex items-center gap-4 px-7">
+      <div className="qv-detail-divider flex-none flex items-center gap-4 px-7">
         <span className="h-px flex-1 bg-stone-200/90" />
         <span className="text-[11px] font-medium tracking-[0.2em] text-stone-400 select-none">答 案</span>
         <span className="h-px flex-1 bg-stone-200/90" />
@@ -322,7 +322,7 @@ export default function QuestionView({
 
       {/* 答案区：独立滚屏 */}
       <div className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-7 pt-4 pb-8">
+        <div className="qv-detail-content max-w-3xl mx-auto px-7 pt-4 pb-8">
           <Markdown body={answer} questionId={embedded != null ? null : id} />
           {similarBlock}
         </div>

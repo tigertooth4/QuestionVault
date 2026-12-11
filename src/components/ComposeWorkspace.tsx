@@ -105,14 +105,14 @@ export default function ComposeWorkspace({
     window.addEventListener("mouseup", onUp);
   };
 
-  /** 竖向拖拽条：隐形热区，悬停出细蓝线（与题库管理同风格）。 */
+  /** 竖向拖拽条：满高发丝线，悬停出蓝线（与题库管理同风格）。 */
   const colHandle = (which: "left" | "right", title: string) => (
     <div
       onMouseDown={startColResize(which)}
       title={title}
       className="w-[3px] shrink-0 cursor-col-resize group relative"
     >
-      <div className="absolute inset-y-3 left-1/2 -translate-x-1/2 w-px bg-blue-400/0 group-hover:bg-blue-400/80 group-active:bg-blue-500 transition-colors" />
+      <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-px bg-stone-200/90 group-hover:bg-blue-400/80 group-active:bg-blue-500 transition-colors" />
     </div>
   );
   // ---------- 左栏：范围（章节多选 = 该节点及其全部下级）+ 过滤条 ----------
@@ -610,12 +610,12 @@ export default function ComposeWorkspace({
   );
 
   return (
-    <div className="flex-1 flex gap-[3px] p-[3px] min-h-0 qv-nosel">
+    <div className="flex-1 flex gap-0 p-0 min-h-0 qv-nosel qv-flat-panes">
       {/* ============ 左栏：范围（上，高度可拖）+ 过滤（下，占满剩余） ============ */}
       <div
         ref={leftRef}
         style={{ width: leftW }}
-        className="shrink-0 bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden"
+        className="shrink-0 qv-pane bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden"
       >
         <div className="flex flex-col min-h-0 flex-1">
           <div className="p-3 pb-0 flex flex-col min-h-0" style={{ height: treeH }}>
@@ -791,7 +791,7 @@ export default function ComposeWorkspace({
       {colHandle("left", "拖动调整左栏宽度")}
 
       {/* ============ 中栏：候选题池 ============ */}
-      <div className="flex-1 min-w-0 bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 qv-pane bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden">
         <div className="px-3 py-2 border-b border-stone-100 flex items-center gap-2">
           <span className="text-sm font-medium text-stone-700 shrink-0">
             候选题池
@@ -864,7 +864,13 @@ export default function ComposeWorkspace({
                 key={q.id}
                 onClick={() => setExpandedId(expanded ? null : q.id)}
                 title="点击展开 / 收起全文"
-                className={`qv-nosel-all group px-3 py-2 border-b border-stone-100 cursor-pointer ${inPaper ? "bg-amber-50/60" : "hover:bg-stone-50"}`}
+                className={`qv-nosel-all qv-question-row group relative mx-2 my-1.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-shadow ${
+                  inPaper
+                    ? "border-amber-200 bg-amber-50/60 shadow-sm"
+                    : expanded
+                      ? "border-blue-200 bg-blue-50/40 shadow-sm"
+                      : "border-stone-200/80 bg-white shadow-sm hover:shadow-md"
+                }`}
               >
                 <div className="flex items-start gap-2">
                   <div className="flex-1 min-w-0">
@@ -928,7 +934,7 @@ export default function ComposeWorkspace({
       {/* ============ 右栏：试卷面板 ============ */}
       <div
         style={{ width: rightW }}
-        className="shrink-0 bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden"
+        className="shrink-0 qv-pane bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden"
       >
         <div className="px-3 py-2 border-b border-stone-100">
           <div className="flex items-center gap-2">
@@ -999,8 +1005,8 @@ export default function ComposeWorkspace({
                   preview: q.summary.body.replace(/\s+/g, " ").slice(0, 140),
                 });
               }}
-              className={`group px-3 py-2 border-b border-stone-100 ${
-                paperDrag && paperDrag.from === i ? "opacity-40" : "hover:bg-stone-50"
+              className={`qv-question-row group relative mx-2 my-1.5 px-3 py-2.5 rounded-xl border border-stone-200/80 bg-white shadow-sm transition-shadow ${
+                paperDrag && paperDrag.from === i ? "opacity-40" : "hover:shadow-md"
               } ${paperDrag?.overIndex === i && paperDrag.before ? "border-t-2 border-t-blue-400" : ""} ${
                 paperDrag?.overIndex === i + 1 && !paperDrag.before && i + 1 < paper.length
                   ? "border-b-2 border-b-blue-400"

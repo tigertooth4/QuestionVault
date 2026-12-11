@@ -44,6 +44,26 @@ body {
     "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
 }
 
+/* 桌面题库管理：三栏去卡片化，只留发丝分隔线；内容边界适度外扩 */
+.qv-flat-panes .qv-pane {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.qv-flat-panes .qv-pane-body {
+  padding-left: 0.625rem;
+  padding-right: 0.625rem;
+}
+.qv-flat-panes .qv-question-row {
+  margin-left: 0.5rem;
+  margin-right: 0.5rem;
+}
+.qv-flat-panes .qv-detail-content,
+.qv-flat-panes .qv-detail-divider {
+  padding-left: 1.25rem;
+  padding-right: 1.25rem;
+}
+
 /* Markdown 正文排版 */
 .qv-md {
   @apply leading-relaxed text-[15px];
@@ -97,7 +117,7 @@ body {
 
 /* 列表页轻量预览：紧凑排版 + 最多 3 行截断 */
 .qv-md-lite {
-  @apply leading-snug text-[13px] text-stone-700;
+  @apply leading-normal text-[13px] text-stone-700;
 }
 .qv-md-lite p {
   @apply my-0.5;
@@ -117,9 +137,12 @@ body {
 .qv-md-lite code:not(pre code) {
   @apply bg-stone-100 rounded px-0.5 text-[12px];
 }
-/* display 公式块级会逃出 line-clamp 的行数统计（有的题行就高），强制随文内联 */
+/* display 公式块级会逃出 line-clamp 的行数统计（有的题行就高），强制随文内联。
+   不能加 overflow-y-hidden：分数线/分母有向下 3px 的视觉平移，垂直裁切会吃掉分母底部。 */
 .qv-md-lite .katex-display {
-  @apply inline-block my-0 mx-0 overflow-x-auto overflow-y-hidden text-[13px] align-middle;
+  @apply inline-block my-0 mx-0 text-[13px] align-middle;
+  overflow: visible;
+  max-width: 100%;
 }
 .qv-md-lite .katex {
   @apply text-[1em];

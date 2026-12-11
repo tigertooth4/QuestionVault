@@ -616,10 +616,10 @@ export default function Sidebar({
 
   return (
     <div
-      className="bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col h-full overflow-y-auto qv-nosel"
+      className="qv-pane bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col h-full overflow-y-auto qv-nosel"
       style={{ width, minWidth: 150 }}
     >
-      <div className="p-3 space-y-3 flex flex-col flex-1 min-h-0">
+      <div className="qv-pane-body p-3 space-y-3 flex flex-col flex-1 min-h-0">
         <div>
           {/* 标签页：章节目录 / 按来源分类（分段控件） */}
           <div className="flex items-center gap-1 mb-2">

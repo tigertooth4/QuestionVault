@@ -308,10 +308,10 @@ export default function App() {
       className={`${isCoarse ? "w-3" : "w-[3px]"} shrink-0 cursor-col-resize group relative`}
     >
       <div
-        className={`absolute inset-y-3 left-1/2 -translate-x-1/2 transition-colors ${
+        className={`absolute inset-y-0 left-1/2 -translate-x-1/2 transition-colors ${
           isCoarse
             ? "w-1 rounded-full bg-stone-300 group-active:bg-blue-500"
-            : "w-px bg-blue-400/0 group-hover:bg-blue-400/80 group-active:bg-blue-500"
+            : "w-px bg-stone-200/90 group-hover:bg-blue-400/80 group-active:bg-blue-500"
         }`}
       />
     </div>
@@ -783,7 +783,7 @@ export default function App() {
           <div className="flex-1 flex flex-col min-w-0">
             {bankToolbar}
             {/* v0.26.2：分栏间距 8px → 3px（缩小约 60%），分割线移除（只留隐形拖拽热区） */}
-            <div ref={listRowRef} className="flex-1 flex overflow-hidden gap-[3px] p-[3px] relative">
+            <div ref={listRowRef} className={`flex-1 flex overflow-hidden relative ${isCoarse ? "gap-[3px] p-[3px]" : "qv-flat-panes gap-0 p-0"}`}>
               <Sidebar
                 width={sideW}
                 stats={stats ?? { question_count: 0, inbox_count: 0, exam_count: 0, chapters: [], qtypes: [], sources: [] }}
@@ -822,7 +822,7 @@ export default function App() {
               />
               {colHandle("list", "拖拽调整题目列表宽度")}
               {editor ? (
-                <div className="flex-1 min-w-0 rounded-2xl border border-stone-200/80 bg-white shadow-sm overflow-hidden flex flex-col">
+                <div className="qv-pane flex-1 min-w-0 rounded-2xl border border-stone-200/80 bg-white shadow-sm overflow-hidden flex flex-col">
                 <QuestionEditor
                   title={editor.mode === "create" ? "新建题目" : "编辑题目"}
                   initial={
@@ -838,7 +838,7 @@ export default function App() {
                 />
                 </div>
               ) : (
-                <div className="flex-1 min-w-0 rounded-2xl border border-stone-200/80 bg-white shadow-sm overflow-hidden flex flex-col">
+                <div className="qv-pane flex-1 min-w-0 rounded-2xl border border-stone-200/80 bg-white shadow-sm overflow-hidden flex flex-col">
                 <QuestionView
                   id={selectedId ?? ""}
                   reloadToken={ansToken}
@@ -913,7 +913,7 @@ export default function App() {
         </div>
         <div className={`flex-1 flex flex-col min-w-0 min-h-0 ${module === "exam" ? "" : "hidden"}`}>
           {/* v0.28.0：组卷改为「工作台 + 试卷管理」两个标签页，工作台是默认入口 */}
-          <div className="flex items-center gap-1 px-3 pt-2">
+          <div className="flex items-center gap-1 px-3 pt-2 pb-1.5 border-b border-stone-200">
             <div className="flex bg-stone-100 rounded-lg p-0.5 gap-0.5">
               {(
                 [
