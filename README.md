@@ -5,7 +5,31 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.46.0
+## 当前版本：v0.47.2
+
+### v0.47.2（2026-12-13）iPhone 版二次构建热修
+- **`QuestionDetailView` 编译错误**：`"\(s, specifier: "%g") 分"` 不是合法 Swift 插值语法，改为 `String(format: "%g", s)` 并补 `import Foundation`（score 为 Double?，%g 去尾零）
+- 教训：Swift 字符串插值不支持 format specifier，格式化一律走 `String(format:)`
+
+### v0.47.1（2026-12-13）iPhone 版首次 Mac 构建热修（4 项）
+> 用户 Mac 首构建的 issue navigator 截图定位，全部修复后重新打包。
+
+- **文件名大小写**：`ios/Sources/Store/QVChapter.swift` → `QvChapter.swift`、`ios/Sources/Theme/QVColors.swift` → `QvColors.swift`，与 pbxproj 引用一致（macOS 磁盘大小写不敏感但 Xcode 项目项校验大小写，报错 "capitalization on disk is ..."）
+- **`ALWAYS_SEARCH_USER_PATHS = NO`**：加入 Debug/Release 两处构建设置，消除 "Traditional header search style is no longer supported" 警告
+- **`QvSchemeHandler` 补齐 `webView(_:stop:)`**：`WKURLSchemeHandler` 协议要求 start/stop 两个方法都实现，此前只有 start（任务同步完成，stop 为空实现）
+- 版本号同步：Cargo.toml / tauri.conf.json / package.json / version.ts / MARKETING_VERSION / QVVersion.swift
+
+### v0.47.0（2026-12-13）iPhone 原生版（SwiftUI）第 1 期 + UniFFI 桥接层
+> 与 iPad 版（Tauri iOS，WKWebView 前端）并行的新产品线：UI 为 SwiftUI 原生重写，复用全部 Rust 核心。
+
+- **新增 `qv-ffi` crate**（workspace 成员）：UniFFI 0.28 把 `quizvault-core` 包成 13 个函数 + `QvEventSink` 事件回调，复杂类型 JSON 过边界；主机端冒烟测试 `tests/ffi_smoke.rs`（建临时题库走通 打开→统计→搜索→CJK FTS→详情→知识点→设置读写→错误路径→事件注册 全链路）
+- **iPhone 应用**（`ios/`）：打开/创建题库（容器 Documents/QuestionVault，文件 App 可见）、章节树（中文数字前缀排序，与桌面端同规则）、题目列表、详情页、全文搜索、WebDAV 同步（复用 core 同步引擎：合并方向、mtime 新者胜、断点续传、每日自动校验全部保留）、深浅色随系统
+- **数学渲染**：详情页 WKWebView 内嵌 KaTeX 0.19.1（离线，含字体），`ios/Resources/math/qv-renderer.js` 平移桌面端 v0.46.0 全部修复（宏表、≠ 复合折叠、分数线 transform + 行距注入、环境映射、OCR 符号纠偏、`$` 价格保护、跨行公式拼回、HTML 清洗）；沙盒 node 测试 18/18
+- **图片**：正文 `imgN.png` 由 JS 重写为 `qvimg://` 自定义 scheme，Swift 侧 handler 从题库目录直接读文件
+- **设置保真**：iPhone 版只动 settings.json 的 `webdav` 段，桌面端新增字段不丢
+- 构建：`./ios/Scripts/build-rust-xcframework.sh` 编 Rust 核心为 xcframework → Xcode 打开 `ios/QuestionVault.xcodeproj` 选 Team 即跑；详见 `ios/README.md`
+- 第 1 期不做：编辑、导入（拍照/OCR）、组卷、导出、版本历史（与 iPad 版 v1 决策一致）
+- 验证：`cargo check --workspace` 零警告、`cargo test`（core + qv-ffi）全绿、`tsc`、vite build；Swift 侧静态评审（沙盒无 Swift 工具链），iOS 编译在用户 Mac 首验
 
 ### v0.46.0（2026-12-09）Markdown 渲染改进：公式补丁链收敛 + GFM 导出对账
 > 按《QuestionVault-Markdown渲染改进方案.md》（对 AFFiNE/BlockSuite 调研结论）分阶段实施；P3（列表截断改 mdast 块边界切）收益中等且涉及索引重建语义，本次未做，留待单独评估。

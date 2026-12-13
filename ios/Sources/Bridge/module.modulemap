@@ -1,0 +1,4 @@
+module qv_ffiFFI {
+    header "qv_ffiFFI.h"
+    export *
+}

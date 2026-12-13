@@ -1,0 +1,408 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		QV0000000000000000000019 /* QvCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000018 /* QvCore.xcframework */; };
+		QV000000000000000000001A /* QvCore.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000018 /* QvCore.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		QV000000000000000000001D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000001C /* Assets.xcassets */; };
+		QV000000000000000000001F /* katex in Resources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000001E /* katex */; };
+		QV0000000000000000000021 /* math in Resources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000020 /* math */; };
+		QV0000000000000000000035 /* MathWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000022 /* MathWebView.swift */; };
+		QV0000000000000000000036 /* QvBindings.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000023 /* QvBindings.swift */; };
+		QV0000000000000000000037 /* QvBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000024 /* QvBridge.swift */; };
+		QV0000000000000000000038 /* QvChapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000025 /* QvChapter.swift */; };
+		QV0000000000000000000039 /* QvColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000026 /* QvColors.swift */; };
+		QV000000000000000000003A /* QvModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000027 /* QvModels.swift */; };
+		QV000000000000000000003B /* QVVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000028 /* QVVersion.swift */; };
+		QV000000000000000000003C /* BrowseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000029 /* BrowseView.swift */; };
+		QV000000000000000000003D /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000002A /* HomeView.swift */; };
+		QV000000000000000000003E /* QuestionDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000002B /* QuestionDetailView.swift */; };
+		QV000000000000000000003F /* QuestionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000002C /* QuestionListView.swift */; };
+		QV0000000000000000000040 /* QuestionVaultApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000002D /* QuestionVaultApp.swift */; };
+		QV0000000000000000000041 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000002E /* SearchView.swift */; };
+		QV0000000000000000000042 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000002F /* SettingsView.swift */; };
+		QV0000000000000000000043 /* SyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000030 /* SyncStore.swift */; };
+		QV0000000000000000000044 /* VaultStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000031 /* VaultStore.swift */; };
+		QV0000000000000000000045 /* WelcomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000032 /* WelcomeView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		QV000000000000000000001B /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				QV000000000000000000001A /* QvCore.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		QV0000000000000000000018 /* QvCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = QvCore.xcframework; sourceTree = "<group>"; };
+		QV000000000000000000001C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		QV000000000000000000001E /* katex */ = {isa = PBXFileReference; lastKnownFileType = folder; path = katex; sourceTree = "<group>"; };
+		QV0000000000000000000020 /* math */ = {isa = PBXFileReference; lastKnownFileType = folder; path = math; sourceTree = "<group>"; };
+		QV0000000000000000000022 /* MathWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathWebView.swift; sourceTree = "<group>"; };
+		QV0000000000000000000023 /* QvBindings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QvBindings.swift; sourceTree = "<group>"; };
+		QV0000000000000000000024 /* QvBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QvBridge.swift; sourceTree = "<group>"; };
+		QV0000000000000000000025 /* QvChapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QvChapter.swift; sourceTree = "<group>"; };
+		QV0000000000000000000026 /* QvColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QvColors.swift; sourceTree = "<group>"; };
+		QV0000000000000000000027 /* QvModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QvModels.swift; sourceTree = "<group>"; };
+		QV0000000000000000000028 /* QVVersion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QVVersion.swift; sourceTree = "<group>"; };
+		QV0000000000000000000029 /* BrowseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseView.swift; sourceTree = "<group>"; };
+		QV000000000000000000002A /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		QV000000000000000000002B /* QuestionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionDetailView.swift; sourceTree = "<group>"; };
+		QV000000000000000000002C /* QuestionListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionListView.swift; sourceTree = "<group>"; };
+		QV000000000000000000002D /* QuestionVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionVaultApp.swift; sourceTree = "<group>"; };
+		QV000000000000000000002E /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
+		QV000000000000000000002F /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		QV0000000000000000000030 /* SyncStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncStore.swift; sourceTree = "<group>"; };
+		QV0000000000000000000031 /* VaultStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultStore.swift; sourceTree = "<group>"; };
+		QV0000000000000000000032 /* WelcomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeView.swift; sourceTree = "<group>"; };
+		QV0000000000000000000033 /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.modulemap; path = module.modulemap; sourceTree = "<group>"; };
+		QV0000000000000000000034 /* qv_ffiFFI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = qv_ffiFFI.h; sourceTree = "<group>"; };
+		QV0000000000000000000048 /* QuestionVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = QuestionVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		QV0000000000000000000010 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				QV0000000000000000000019 /* QvCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		QV0000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000048 /* QuestionVault.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		QV0000000000000000000004 = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000005 /* Sources */,
+				QV0000000000000000000006 /* Resources */,
+				QV0000000000000000000007 /* Rust */,
+				QV0000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		QV0000000000000000000005 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000008 /* App */,
+				QV0000000000000000000009 /* Bridge */,
+				QV000000000000000000000D /* Views */,
+				QV000000000000000000000B /* Store */,
+				QV000000000000000000000A /* Models */,
+				QV000000000000000000000C /* Theme */,
+				QV000000000000000000000E /* Math */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		QV0000000000000000000006 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				QV000000000000000000001C /* Assets.xcassets */,
+				QV000000000000000000001E /* katex */,
+				QV0000000000000000000020 /* math */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		QV0000000000000000000007 /* Rust */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000018 /* QvCore.xcframework */,
+			);
+			path = Rust;
+			sourceTree = "<group>";
+		};
+		QV0000000000000000000008 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				QV000000000000000000002D /* QuestionVaultApp.swift */,
+				QV0000000000000000000028 /* QVVersion.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		QV0000000000000000000009 /* Bridge */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000023 /* QvBindings.swift */,
+				QV0000000000000000000024 /* QvBridge.swift */,
+				QV0000000000000000000034 /* qv_ffiFFI.h */,
+				QV0000000000000000000033 /* module.modulemap */,
+			);
+			path = Bridge;
+			sourceTree = "<group>";
+		};
+		QV000000000000000000000A /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000027 /* QvModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		QV000000000000000000000B /* Store */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000031 /* VaultStore.swift */,
+				QV0000000000000000000030 /* SyncStore.swift */,
+				QV0000000000000000000025 /* QvChapter.swift */,
+			);
+			path = Store;
+			sourceTree = "<group>";
+		};
+		QV000000000000000000000C /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000026 /* QvColors.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		QV000000000000000000000D /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				QV000000000000000000002A /* HomeView.swift */,
+				QV0000000000000000000029 /* BrowseView.swift */,
+				QV000000000000000000002C /* QuestionListView.swift */,
+				QV000000000000000000002B /* QuestionDetailView.swift */,
+				QV000000000000000000002E /* SearchView.swift */,
+				QV000000000000000000002F /* SettingsView.swift */,
+				QV0000000000000000000032 /* WelcomeView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		QV000000000000000000000E /* Math */ = {
+			isa = PBXGroup;
+			children = (
+				QV0000000000000000000022 /* MathWebView.swift */,
+			);
+			path = Math;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		QV0000000000000000000002 /* QuestionVault */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = QV0000000000000000000017 /* Build configuration list for PBXNativeTarget "QuestionVault" */;
+			buildPhases = (
+				QV000000000000000000000F /* Sources */,
+				QV0000000000000000000010 /* Frameworks */,
+				QV0000000000000000000011 /* Resources */,
+				QV000000000000000000001B /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = QuestionVault;
+			productName = QuestionVault;
+			productReference = QV0000000000000000000048 /* QuestionVault.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		QV0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					QV0000000000000000000002 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = QV0000000000000000000016 /* Build configuration list for PBXProject "QuestionVault" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = QV0000000000000000000004;
+			productRefGroup = QV0000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				QV0000000000000000000002 /* QuestionVault */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		QV0000000000000000000011 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				QV000000000000000000001D /* Assets.xcassets in Resources */,
+				QV000000000000000000001F /* katex in Resources */,
+				QV0000000000000000000021 /* math in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		QV000000000000000000000F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				QV0000000000000000000040 /* QuestionVaultApp.swift in Sources */,
+				QV000000000000000000003B /* QVVersion.swift in Sources */,
+				QV0000000000000000000036 /* QvBindings.swift in Sources */,
+				QV0000000000000000000037 /* QvBridge.swift in Sources */,
+				QV0000000000000000000038 /* QvChapter.swift in Sources */,
+				QV0000000000000000000039 /* QvColors.swift in Sources */,
+				QV000000000000000000003A /* QvModels.swift in Sources */,
+				QV0000000000000000000044 /* VaultStore.swift in Sources */,
+				QV0000000000000000000043 /* SyncStore.swift in Sources */,
+				QV000000000000000000003C /* BrowseView.swift in Sources */,
+				QV000000000000000000003D /* HomeView.swift in Sources */,
+				QV000000000000000000003F /* QuestionListView.swift in Sources */,
+				QV000000000000000000003E /* QuestionDetailView.swift in Sources */,
+				QV0000000000000000000041 /* SearchView.swift in Sources */,
+				QV0000000000000000000042 /* SettingsView.swift in Sources */,
+				QV0000000000000000000045 /* WelcomeView.swift in Sources */,
+				QV0000000000000000000035 /* MathWebView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		QV0000000000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		QV0000000000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+			};
+			name = Release;
+		};
+		QV0000000000000000000014 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5747JZ2XBT;
+				ENABLE_BITCODE = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Rust",
+				);
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "集题";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.47.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.questionvault.app.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Sources/Bridge";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		QV0000000000000000000015 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 5747JZ2XBT;
+				ENABLE_BITCODE = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Rust",
+				);
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "集题";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.47.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.questionvault.app.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/Sources/Bridge";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		QV0000000000000000000016 /* Build configuration list for PBXProject "QuestionVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				QV0000000000000000000012 /* Debug */,
+				QV0000000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		QV0000000000000000000017 /* Build configuration list for PBXNativeTarget "QuestionVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				QV0000000000000000000014 /* Debug */,
+				QV0000000000000000000015 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = QV0000000000000000000001 /* Project object */;
+}

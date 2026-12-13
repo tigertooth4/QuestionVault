@@ -1,0 +1,82 @@
+import Foundation
+import Combine
+
+/// 全局题库状态：打开/创建题库、统计、章节树。
+@MainActor
+final class VaultStore: ObservableObject {
+
+    @Published var phase: Phase = .starting
+    @Published var vaultName = ""
+    @Published var vaultPath = ""
+    @Published var stats: VaultStats?
+    @Published var chapterTree: [ChapterNode] = []
+    @Published var errorMessage: String?
+
+    enum Phase {
+        case starting   // 启动中（正在尝试打开最近题库）
+        case welcome    // 无题库，显示创建入口
+        case opened     // 已打开
+        case busy(String) // 正在创建/打开（附提示文字）
+    }
+
+    /// App 启动时调用：尝试直接打开最近使用的题库。
+    func openLastOnLaunch() {
+        phase = .starting
+        Task.detached {
+            do {
+                if let result = try QvBridge.openLastVault() {
+                    await self.applyOpen(result)
+                } else {
+                    await MainActor.run { self.phase = .welcome }
+                }
+            } catch {
+                await MainActor.run {
+                    self.phase = .welcome
+                    self.errorMessage = String(describing: error)
+                }
+            }
+        }
+    }
+
+    /// 欢迎页「创建题库」：打开（必要时创建）容器默认题库。
+    func createDefaultVault() {
+        phase = .busy("正在创建题库…")
+        errorMessage = nil
+        Task.detached {
+            do {
+                let result = try QvBridge.openDefaultVault()
+                await self.applyOpen(result)
+            } catch {
+                await MainActor.run {
+                    self.phase = .welcome
+                    self.errorMessage = String(describing: error)
+                }
+            }
+        }
+    }
+
+    /// 设置页「重新扫描」。
+    func rescan() {
+        Task.detached {
+            do {
+                let s = try QvBridge.vaultStats()
+                await MainActor.run { self.applyStats(s) }
+            } catch {
+                await MainActor.run { self.errorMessage = String(describing: error) }
+            }
+        }
+    }
+
+    private func applyOpen(_ result: OpenResult) async {
+        vaultName = result.name
+        vaultPath = result.path
+        applyStats(result.stats)
+        phase = .opened
+        QvSchemeHandler.shared.vaultRootURL = URL(fileURLWithPath: result.path)
+    }
+
+    private func applyStats(_ s: VaultStats) {
+        stats = s
+        chapterTree = QVChapterTree.build(s)
+    }
+}
