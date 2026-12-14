@@ -61,14 +61,14 @@ export default function ComposeWorkspace({
   const leftRef = useRef<HTMLDivElement>(null);
 
   /** 竖向分隔条拖拽（左/右栏宽）：与题库管理同一交互——隐形热区，悬停出细蓝线。 */
-  const startColResize = (which: "left" | "right") => (e: React.MouseEvent) => {
+  const startColResize = (which: "left" | "right") => (e: React.PointerEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = which === "left" ? leftW : rightW;
     const [min, max] = which === "left" ? [180, 440] : [280, 680];
     const key = which === "left" ? "qv.composeLeftW" : "qv.composeRightW";
     let lastW = startW;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       // v0.29.1：右栏锚定右边缘，鼠标左移 = 变宽，方向与左栏相反（之前写反了）
       const delta = which === "left" ? ev.clientX - startX : startX - ev.clientX;
       lastW = Math.min(max, Math.max(min, startW + delta));
@@ -76,43 +76,51 @@ export default function ComposeWorkspace({
       else setRightW(lastW);
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       localStorage.setItem(key, String(lastW));
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   /** 横向手柄拖拽（左栏内：范围树高度 vs 筛选区）。 */
-  const startRowResize = (e: React.MouseEvent) => {
+  const startRowResize = (e: React.PointerEvent) => {
     e.preventDefault();
     const startY = e.clientY;
     const startH = treeH;
     let lastH = startH;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       const box = leftRef.current?.getBoundingClientRect();
       const maxH = box ? box.height - 140 : 600; // 筛选区最少留 140px
       lastH = Math.min(Math.max(120, maxH), Math.max(120, startH + (ev.clientY - startY)));
       setTreeH(lastH);
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       localStorage.setItem("qv.composeTreeH", String(lastH));
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
-  /** 竖向拖拽条：隐形热区，悬停出细蓝线（与题库管理同风格）。 */
+  /** 竖向拖拽条：视觉 1px 发丝线；触屏热区扩到 44pt + 可见抓手胶囊（与题库管理同风格）。 */
   const colHandle = (which: "left" | "right", title: string) => (
-    <div
-      onMouseDown={startColResize(which)}
-      title={title}
-      className="w-[3px] shrink-0 cursor-col-resize group relative"
-    >
-      <div className="absolute inset-y-3 left-1/2 -translate-x-1/2 w-px bg-blue-400/0 group-hover:bg-blue-400/80 group-active:bg-blue-500 transition-colors" />
+    <div className="w-[3px] pointer-coarse:w-2 shrink-0 relative">
+      <div
+        onPointerDown={startColResize(which)}
+        title={title}
+        style={{ touchAction: "none" }}
+        className="group absolute inset-y-0 -inset-x-1 pointer-coarse:-inset-x-[18px] cursor-col-resize"
+      >
+        <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-px bg-stone-200/90 group-hover:bg-blue-400/80 group-active:bg-blue-500 transition-colors" />
+        <div className="hidden pointer-coarse:block absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-10 rounded-full bg-stone-300 group-active:bg-blue-500" />
+      </div>
     </div>
   );
   // ---------- 左栏：范围（章节多选 = 该节点及其全部下级）+ 过滤条 ----------
@@ -612,7 +620,7 @@ export default function ComposeWorkspace({
   );
 
   return (
-    <div className="flex-1 flex gap-[3px] p-[3px] min-h-0 qv-nosel">
+    <div className="flex-1 flex gap-0 p-[3px] min-h-0 qv-nosel">
       {/* ============ 左栏：范围（上，高度可拖）+ 过滤（下，占满剩余） ============ */}
       <div
         ref={leftRef}
@@ -650,12 +658,15 @@ export default function ComposeWorkspace({
           </div>
 
           {/* 上下分栏手柄：拖它调整范围树与筛选区的高度（v0.29.0） */}
-          <div
-            onMouseDown={startRowResize}
-            title="拖动调整范围 / 筛选区高度"
-            className="h-2.5 shrink-0 cursor-row-resize group flex items-center justify-center"
-          >
-            <div className="w-10 h-1 rounded-full bg-stone-200/80 group-hover:bg-blue-300 group-active:bg-blue-400 transition-colors" />
+          <div className="relative h-3 shrink-0">
+            <div
+              onPointerDown={startRowResize}
+              title="拖动调整范围 / 筛选区高度"
+              style={{ touchAction: "none" }}
+              className="group absolute inset-x-0 -inset-y-[16px] cursor-row-resize flex items-center justify-center"
+            >
+              <div className="w-9 h-1 rounded-full bg-stone-300 group-hover:bg-blue-300 group-active:bg-blue-400 transition-colors" />
+            </div>
           </div>
 
           {/* 筛选区：占满左栏剩余高度，内部滚动 */}

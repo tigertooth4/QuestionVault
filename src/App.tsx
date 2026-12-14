@@ -296,24 +296,32 @@ export default function App() {
     window.addEventListener("mouseup", onUp);
   };
 
-  /** 两栏之间的拖拽条：桌面悬停出细蓝线；iPad 常驻加宽手柄，便于手指拖动。 */
+  /** 两栏之间的拖拽条：视觉 1px 发丝线；触控热区按 HIG 扩到 44pt（透明、不占布局），
+      并在 iPad 上显示可见抓手胶囊提示可拖（同 iPadOS 分屏分隔把手）。 */
   const colHandle = (which: "side" | "list", title: string) => (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={title}
-      onPointerDown={startColResize(which)}
-      title={title}
-      style={{ touchAction: "none" }}
-      className={`${isCoarse ? "w-3" : "w-[3px]"} shrink-0 cursor-col-resize group relative`}
-    >
+    <div className={`${isCoarse ? "w-2" : "w-[3px]"} shrink-0 relative`}>
       <div
-        className={`absolute inset-y-3 left-1/2 -translate-x-1/2 transition-colors ${
-          isCoarse
-            ? "w-1 rounded-full bg-stone-300 group-active:bg-blue-500"
-            : "w-px bg-blue-400/0 group-hover:bg-blue-400/80 group-active:bg-blue-500"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={title}
+        onPointerDown={startColResize(which)}
+        title={title}
+        style={{ touchAction: "none" }}
+        className={`group absolute inset-y-0 cursor-col-resize ${
+          isCoarse ? "-inset-x-[18px]" : "-inset-x-1"
         }`}
-      />
+      >
+        <div
+          className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+            isCoarse
+              ? "bg-stone-300 group-active:bg-blue-500"
+              : "bg-stone-200/90 group-hover:bg-blue-400/80 group-active:bg-blue-500"
+          }`}
+        />
+        {isCoarse && (
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-10 rounded-full bg-stone-300 group-active:bg-blue-500" />
+        )}
+      </div>
     </div>
   );
 
@@ -793,7 +801,7 @@ export default function App() {
           <div className="flex-1 flex flex-col min-w-0">
             {bankToolbar}
             {/* v0.26.2：分栏间距 8px → 3px（缩小约 60%），分割线移除（只留隐形拖拽热区） */}
-            <div ref={listRowRef} className="flex-1 flex overflow-hidden gap-[3px] p-[3px] relative">
+            <div ref={listRowRef} className="flex-1 flex overflow-hidden gap-0 p-[3px] relative">
               <Sidebar
                 width={sideW}
                 stats={stats ?? { question_count: 0, inbox_count: 0, exam_count: 0, chapters: [], qtypes: [], sources: [] }}

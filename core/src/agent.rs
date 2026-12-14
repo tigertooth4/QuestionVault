@@ -101,7 +101,8 @@ fn track_repeat(
 /// 上下文保留的消息条数（系统提示不算）。
 const MAX_CONTEXT_MESSAGES: usize = 40;
 /// 工具结果的最大字符数（超出截断并标注，保护上下文）。
-const TOOL_RESULT_CAP: usize = 6000;
+/// v0.47.4：6000 → 16000，避免大题库章节清单被截断导致助手误报总数。
+const TOOL_RESULT_CAP: usize = 16000;
 
 /// 写工具名单（权限门只对这些工具生效）。run_python 仅在开启 python_enabled 时开放。
 /// v0.41.3 起追加待入库题写工具（作用于 inbox/ 下尚未入库的题；编辑 ≠ 入库）。
@@ -234,6 +235,7 @@ pub const SYSTEM_PROMPT: &str = r#"你是 QuestionVault 集题（本地优先的
 - 使用中文，简洁准确；
 - 数学公式用 LaTeX（$...$ / $$...$$）；
 - 引用题目时给出 id（32 位十六进制）与章节，方便用户定位；
+- 题库总数一律以 vault_overview 的 question_count 为准；章节清单或搜索列表若标注「已截断」，只说明可见部分，不得把截断清单求和当作总数；
 - 工具结果不足以回答时，明确说"题库中没有找到"，不要编造。"#;
 
 /// v0.39.2 「界面选中」上下文的上限：元数据预览条数 / 完整 id 列表条数。
@@ -385,7 +387,7 @@ pub fn tool_schemas(mode: &WriteMode, python_enabled: bool) -> serde_json::Value
             "type": "function",
             "function": {
                 "name": "vault_overview",
-                "description": "题库概览：题目总数、章节分布、题型、来源分布",
+                "description": "题库概览：题目总数（question_count 为权威总数）、一级章节分布、题型、来源分布；完整章节路径另用 list_chapters",
                 "parameters": { "type": "object", "properties": {} }
             }
         },
@@ -1261,16 +1263,23 @@ fn relative_path(from_dir: &Path, to: &Path) -> String {
 
 fn tool_vault_overview(vault: &Vault, _db: &IndexDb) -> Result<String> {
     let stats = vault.stats()?;
-    let chapters: Vec<serde_json::Value> = stats
-        .chapters
+    // 章节按一级目录聚合：完整路径清单在大题库下会超工具结果上限被截断，
+    // 导致模型只看到部分章节而误报总数；聚合后既 compact 又保留正确分布。
+    let mut top: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    for c in &stats.chapters {
+        let root = c.chapter.split('/').next().unwrap_or(&c.chapter).to_string();
+        *top.entry(root).or_insert(0) += c.count as u64;
+    }
+    let chapters: Vec<serde_json::Value> = top
         .iter()
-        .map(|c| serde_json::json!({"chapter": c.chapter, "count": c.count}))
+        .map(|(k, v)| serde_json::json!({"chapter": k, "count": v}))
         .collect();
     Ok(serde_json::to_string(&serde_json::json!({
         "question_count": stats.question_count,
         "inbox_pending": stats.inbox_count,
         "exam_count": stats.exam_count,
-        "chapters": chapters,
+        "chapters_top_level": chapters,
+        "chapter_path_count": stats.chapters.len(),
         "qtypes": stats.qtypes,
         "sources": stats.sources.iter().map(|s| serde_json::json!({
             "source": s.source, "count": s.count,

@@ -595,23 +595,25 @@ export default function Sidebar({
         </div>
       );
     });
-  const startChapterResize = (e: ReactMouseEvent) => {
+  const startChapterResize = (e: ReactPointerEvent) => {
     e.preventDefault();
     const startY = e.clientY;
     const startH = chHeight;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       setChHeight(Math.min(600, Math.max(80, startH + ev.clientY - startY)));
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       setChHeight((h) => {
         localStorage.setItem("qv.chapterListHeight", String(h));
         return h;
       });
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   return (
@@ -871,12 +873,15 @@ export default function Sidebar({
               )}
             </div>
           )}
-          <div
-            onMouseDown={startChapterResize}
-            title="拖拽调整列表高度"
-            className="group h-1.5 -mx-1 mt-1 cursor-row-resize rounded hover:bg-blue-100 flex items-center justify-center"
-          >
-            <div className="w-8 h-0.5 rounded bg-stone-200 group-hover:bg-blue-300" />
+          <div className="relative h-3 -mx-1 mt-1">
+            <div
+              onPointerDown={startChapterResize}
+              title="拖拽调整列表高度"
+              style={{ touchAction: "none" }}
+              className="group absolute inset-x-0 -inset-y-[16px] cursor-row-resize flex items-center justify-center"
+            >
+              <div className="w-9 h-1 rounded-full bg-stone-300 group-hover:bg-blue-300 group-active:bg-blue-400" />
+            </div>
           </div>
         </div>
 
