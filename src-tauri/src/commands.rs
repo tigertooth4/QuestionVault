@@ -2047,7 +2047,7 @@ pub fn sync_start_cmd(
         // 题库同步只处理题目文件；应用设置由设置页的「拉取/上传」按钮显式同步，
         // 不再随题库同步自动改动 settings.json。
         // 手动同步不设补传上限；max_heal 只约束下面的每日自动校验
-        let outcome = qsync::run_sync(
+        let mut outcome = qsync::run_sync(
             &root,
             &cfg,
             full_check,
@@ -2058,50 +2058,56 @@ pub fn sync_start_cmd(
             None,
         )
         .map_err(|e| format!("{e:#}"));
-        match outcome {
-            Ok(mut r) => {
-                let mut auto_check = false;
-                // v0.44.10 自动收敛：零传输的快速完成（依赖 manifest/信任，对远端外力改动全盲）
-                // 后，每天最多一次后台全量校验（真实列举远端、禁用信任）——远端被删/被改
-                // 的文件由此自动进入传输计划。进度事件无缝衔接，顶栏继续转。
-                let quiet = r.uploaded == 0
+        let mut auto_check = false;
+        // v0.44.10 自动收敛：零传输的快速完成（依赖 manifest/信任，对远端外力改动全盲）
+        // 后，每天最多一次后台全量校验（真实列举远端、禁用信任）——远端被删/被改
+        // 的文件由此自动进入传输计划。进度事件无缝衔接，顶栏继续转。
+        let should_auto_check = match &outcome {
+            Ok(r) => {
+                r.uploaded == 0
                     && r.downloaded == 0
                     && r.conflicts.is_empty()
-                    && r.errors.is_empty();
-                if quiet
+                    && r.errors.is_empty()
                     && !full_check
                     && direction == qsync::SyncDirection::Merge
                     && qsync::should_auto_full_check(&root)
-                {
-                    let _ = app.emit(
-                        "sync-progress",
-                        json!({ "phase": "自动校验远端", "done": 0, "total": 0, "path": "（每日自检，全量列举，请稍候）" }),
-                    );
-                    // v0.44.17：每日自动校验的补传上限 100——「标记已传却远端缺失」的
-                    // 病理场景（历史配置错误期上传等）不再静默重传上千个，超限报告由用户手动继续
-                    match qsync::run_sync(
-                        &root,
-                        &cfg,
-                        true,
-                        qsync::SyncDirection::Merge,
-                        &cancel,
-                        &mut cb,
-                        Some(notice),
-                        Some(100),
-                    ) {
-                        Ok(r2) => {
-                            r = r2;
-                            auto_check = true;
-                        }
-                        Err(e2) => {
-                            let msg = format!("{e2:#}");
-                            let cancelled = msg.contains("已取消");
-                            let _ = app.emit("sync-done", json!({ "ok": false, "cancelled": cancelled, "auto_check": true, "error": msg }));
-                            running.store(false, Ordering::SeqCst);
-                            return;
-                        }
-                    }
+            }
+            Err(_) => false,
+        };
+        if should_auto_check {
+            let _ = app.emit(
+                "sync-progress",
+                json!({ "phase": "自动校验远端", "done": 0, "total": 0, "path": "（每日自检，全量列举，请稍候）" }),
+            );
+            // v0.44.17：每日自动校验的补传上限 100——「标记已传却远端缺失」的
+            // 病理场景（历史配置错误期上传等）不再静默重传上千个，超限报告由用户手动继续
+            match qsync::run_sync(
+                &root,
+                &cfg,
+                true,
+                qsync::SyncDirection::Merge,
+                &cancel,
+                &mut cb,
+                Some(notice),
+                Some(100),
+            ) {
+                Ok(r2) => {
+                    outcome = Ok(r2);
+                    auto_check = true;
                 }
+                Err(e2) => {
+                    outcome = Err(format!("{e2:#}"));
+                    auto_check = true;
+                }
+            }
+        }
+        // v0.47.3：同步会直接改 questions/，但旧实现只刷新云端状态，不重扫索引。
+        // iPad 首次打开时先扫描本地已有的部分题目，随后 WebDAV 下载其余题目，
+        // 助手 vault_overview 因读取旧 SQLite 索引而少报题数。成功、失败和取消
+        // 都统一增量扫描：取消/网络错误前已落盘的下载文件也必须进入索引。
+        let index_error = refresh_index_after_sync(&root);
+        match outcome {
+            Ok(r) => {
                 let _ = app.emit(
                     "sync-done",
                     json!({
@@ -2117,6 +2123,7 @@ pub fn sync_start_cmd(
                         "trusted_reuploaded": r.trusted_reuploaded,
                         "heal_capped": r.heal_capped,
                         "heal_remaining": r.heal_remaining,
+                        "index_error": index_error,
                     }),
                 );
             }
@@ -2124,13 +2131,66 @@ pub fn sync_start_cmd(
                 let cancelled = e.contains("已取消");
                 let _ = app.emit(
                     "sync-done",
-                    json!({ "ok": false, "cancelled": cancelled, "error": e }),
+                    json!({
+                        "ok": false,
+                        "cancelled": cancelled,
+                        "auto_check": auto_check,
+                        "error": e,
+                        "index_error": index_error,
+                    }),
                 );
             }
         }
         running.store(false, Ordering::SeqCst);
     });
     Ok(())
+}
+
+/// 同步可能只完成了部分下载就取消/失败，因此无论传输结果如何都做一次增量扫描。
+/// 返回可展示给前端的索引错误；None 表示索引已与磁盘题目文件对齐。
+fn refresh_index_after_sync(root: &Path) -> Option<String> {
+    match Vault::open(root).and_then(|v| v.scan()) {
+        Ok(_) => None,
+        Err(e) => Some(format!("同步后刷新题库索引失败：{e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod sync_index_tests {
+    use super::*;
+
+    #[test]
+    fn sync_rescan_picks_up_questions_downloaded_after_initial_index() {
+        let root = std::env::temp_dir().join(format!("qv-sync-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let v = Vault::create(&root).unwrap();
+        let write_question = |id: &str| {
+            let dir = v.questions_dir().join("第一章").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("question.md"),
+                format!("---\nid: {id}\ntype: 计算题\nchapter: 第一章\n---\n\n题目 {id}"),
+            )
+            .unwrap();
+        };
+
+        // 首次打开 iPad 时本地只有第一部分题，索引先固定在这个旧数量。
+        write_question("q_old");
+        assert_eq!(v.scan().unwrap().question_count, 1);
+        // 模拟 WebDAV 随后直接写入的新题：不重扫时，助手读到的是旧索引。
+        write_question("q_downloaded");
+        assert_eq!(v.stats().unwrap().question_count, 1);
+
+        assert_eq!(refresh_index_after_sync(&root), None);
+        assert_eq!(v.stats().unwrap().question_count, 2);
+        assert!(v
+            .open_index()
+            .unwrap()
+            .get_question("q_downloaded")
+            .unwrap()
+            .is_some());
+        let _ = fs::remove_dir_all(&root);
+    }
 }
 
 #[tauri::command]

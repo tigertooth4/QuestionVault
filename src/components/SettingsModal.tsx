@@ -870,6 +870,9 @@ export default function SettingsModal({
                       : "本地文件内容不受影响。"}
                   </p>
                 )}
+                {sync.last.index_error && (
+                  <p className="text-red-500">{sync.last.index_error}；请关闭后重新打开题库。</p>
+                )}
                 {!!sync.last.errors?.length && (
                   <p className="text-red-500">
                     {sync.last.errors.length} 个文件失败：{sync.last.errors.slice(0, 3).join("；")}

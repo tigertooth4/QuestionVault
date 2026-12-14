@@ -418,6 +418,16 @@ export default function App() {
       });
   }, []);
 
+  // v0.47.3：后端已在 sync-done 前完成增量重扫；这里刷新所有依赖索引的视图。
+  // 不只更新顶栏数字，题目列表、搜索和待入库角标也要与磁盘上的新文件一致。
+  useEffect(() => {
+    if (!sync.last || (!sync.last.ok && !sync.last.cancelled)) return;
+    refreshStats();
+    doSearch(filter);
+    setInboxToken((t) => t + 1);
+    setExamToken((t) => t + 1);
+  }, [sync.last, refreshStats, doSearch]);
+
   // v0.34.0 助手写操作完成：题库文件有变动，刷新统计/列表/打开的题与组卷页
   useEffect(() => {
     let off: (() => void) | undefined;

@@ -637,6 +637,8 @@ export interface SyncDone {
   /** v0.44.17：每日自动校验补传达上限（100/次），剩余需手动继续 */
   heal_capped?: boolean;
   heal_remaining?: number;
+  /** v0.47.3：同步后的增量索引重建失败（同步本身可能已成功） */
+  index_error?: string;
 }
 
 export async function onSyncDone(cb: (d: SyncDone) => void): Promise<UnlistenFn> {

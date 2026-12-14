@@ -3,7 +3,7 @@ resolver = "2"
 members = ["core", "src-tauri", "qv-ffi"]
 
 [workspace.package]
-version = "0.47.2"
+version = "0.47.3"
 edition = "2021"
 license = "MIT"
 

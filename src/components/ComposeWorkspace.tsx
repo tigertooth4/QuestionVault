@@ -210,7 +210,9 @@ export default function ComposeWorkspace({
     } finally {
       setPoolLoading(false);
     }
-  }, [scope, qtype, difficulty, knowledge, filterSource, filterSourceDetail, filterHasAnswer, filterHasImages, sortKey, sortDir, poolQueryDeb]);
+  // v0.47.3：同步或助手批量写入会改变索引题数；常驻工作台也要重取候选池，
+  // 否则题库管理已显示新总数，这里仍停留在此前挂载时的旧计数。
+  }, [stats.question_count, scope, qtype, difficulty, knowledge, filterSource, filterSourceDetail, filterHasAnswer, filterHasImages, sortKey, sortDir, poolQueryDeb]);
   useEffect(() => {
     void loadCandidates();
   }, [loadCandidates]);
