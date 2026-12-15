@@ -732,6 +732,16 @@ public func qvAssistantStop() {try! rustCall() {
 }
 }
 /**
+ * 在容器 Documents 下新建 named 题库并打开。
+ */
+public func qvCreateVault(name: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_create_vault(
+        FfiConverterString.lower(name),$0
+    )
+})
+}
+/**
  * 范围抽题（随机抽 count 道）。req_json = ScopeDrawRequest 的 JSON。
  * 对应桌面端 exam_draw_scope。
  */
@@ -870,6 +880,15 @@ public func qvKnowledgeTags()throws  -> String {
 })
 }
 /**
+ * 已注册题库列表（名称/路径/最近打开），供 iPhone 设置页切换题库。
+ */
+public func qvListVaults()throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_list_vaults($0
+    )
+})
+}
+/**
  * 打开（必要时创建）容器默认题库 Documents/QuestionVault。对应桌面端 open_default_vault_cmd。
  */
 public func qvOpenDefaultVault()throws  -> String {
@@ -884,6 +903,16 @@ public func qvOpenDefaultVault()throws  -> String {
 public func qvOpenLastVault()throws  -> String? {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
     uniffi_qv_ffi_fn_func_qv_open_last_vault($0
+    )
+})
+}
+/**
+ * 打开指定路径的已注册题库（切换题库）。
+ */
+public func qvOpenVault(path: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_open_vault(
+        FfiConverterString.lower(path),$0
     )
 })
 }
@@ -904,6 +933,16 @@ public func qvRedrawOne(reqJson: String)throws  -> String? {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
     uniffi_qv_ffi_fn_func_qv_redraw_one(
         FfiConverterString.lower(reqJson),$0
+    )
+})
+}
+/**
+ * 重命名当前题库目录（同步远端根随之改变），并重开。
+ */
+public func qvRenameVault(newName: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_rename_vault(
+        FfiConverterString.lower(newName),$0
     )
 })
 }
@@ -935,6 +974,15 @@ public func qvSearch(query: String, filterJson: String)throws  -> String {
 public func qvSetEventSink(sink: QvEventSink) {try! rustCall() {
     uniffi_qv_ffi_fn_func_qv_set_event_sink(
         FfiConverterCallbackInterfaceQvEventSink.lower(sink),$0
+    )
+}
+}
+/**
+ * 设置远端题库名覆盖（空串 = 跟随本地题库目录名）。
+ */
+public func qvSetSyncVaultOverride(name: String) {try! rustCall() {
+    uniffi_qv_ffi_fn_func_qv_set_sync_vault_override(
+        FfiConverterString.lower(name),$0
     )
 }
 }
@@ -982,6 +1030,15 @@ public func qvSyncPreview(direction: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
     uniffi_qv_ffi_fn_func_qv_sync_preview(
         FfiConverterString.lower(direction),$0
+    )
+})
+}
+/**
+ * 远端一级题库目录名列表（选取要同步的题库）。
+ */
+public func qvSyncRemoteVaults()throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_sync_remote_vaults($0
     )
 })
 }
@@ -1065,6 +1122,9 @@ private var initializationResult: InitializationResult = {
     if (uniffi_qv_ffi_checksum_func_qv_assistant_stop() != 35201) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_qv_ffi_checksum_func_qv_create_vault() != 6466) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_qv_ffi_checksum_func_qv_draw_scope() != 16299) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -1104,16 +1164,25 @@ private var initializationResult: InitializationResult = {
     if (uniffi_qv_ffi_checksum_func_qv_knowledge_tags() != 28452) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_qv_ffi_checksum_func_qv_list_vaults() != 28858) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_qv_ffi_checksum_func_qv_open_default_vault() != 30716) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_open_last_vault() != 398) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_qv_ffi_checksum_func_qv_open_vault() != 17301) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_qv_ffi_checksum_func_qv_question() != 11781) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_redraw_one() != 61669) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_rename_vault() != 63501) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_save_settings() != 29534) {
@@ -1123,6 +1192,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_set_event_sink() != 16867) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_set_sync_vault_override() != 47142) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_settings() != 5753) {
@@ -1138,6 +1210,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_sync_preview() != 17150) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_sync_remote_vaults() != 57630) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_sync_running() != 59036) {

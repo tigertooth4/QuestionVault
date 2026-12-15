@@ -4,6 +4,9 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var vaultStore: VaultStore
     @EnvironmentObject private var syncStore: SyncStore
+    @State private var showCreateVault = false
+    @State private var showRenameVault = false
+    @State private var vaultNameInput = ""
 
     var body: some View {
         Form {
@@ -18,7 +21,13 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .onAppear {
             syncStore.loadSettings()
+            syncStore.bindVault(path: vaultStore.vaultPath)
             syncStore.refreshStatus()
+            vaultStore.loadVaults()
+        }
+        .onChange(of: vaultStore.vaultPath) { newPath in
+            syncStore.bindVault(path: newPath)
+            vaultStore.loadVaults()
         }
         .onDisappear {
             syncStore.saveSettings()
@@ -55,6 +64,30 @@ struct SettingsView: View {
             TextField("远程目录（如 /QuestionVault，可留空）", text: $syncStore.remoteDir)
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
+            Picker("远端题库", selection: Binding(
+                get: { syncStore.remoteVaultOverride },
+                set: { syncStore.setRemoteVaultOverride($0) }
+            )) {
+                Text("跟随本地（\(vaultStore.vaultName)）").tag("")
+                if !syncStore.remoteVaultOverride.isEmpty
+                    && !syncStore.remoteVaults.contains(syncStore.remoteVaultOverride) {
+                    Text(syncStore.remoteVaultOverride).tag(syncStore.remoteVaultOverride)
+                }
+                ForEach(syncStore.remoteVaults, id: \.self) { name in
+                    Text(name).tag(name)
+                }
+            }
+            HStack {
+                Button(syncStore.loadingRemoteVaults ? "读取中…" : "刷新远端题库列表") {
+                    syncStore.saveSettings()
+                    syncStore.loadRemoteVaults()
+                }
+                .disabled(syncStore.loadingRemoteVaults || !syncStore.configured)
+                Spacer()
+            }
+            Text("本地题库名与远端不一致时，在这里选远端实际的题库目录；「跟随本地」则用本地目录名。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             Toggle("同步前全量校验远端", isOn: $syncStore.fullCheck)
 
             Picker("同步方式", selection: $syncStore.direction) {
@@ -218,19 +251,67 @@ struct SettingsView: View {
     // MARK: 题库信息
 
     private var vaultSection: some View {
-        Section("题库") {
-            LabeledContent("名称", value: vaultStore.vaultName)
-            LabeledContent("路径") {
-                Text(vaultStore.vaultPath)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
+        Section {
+            LabeledContent("当前", value: vaultStore.vaultName)
             if let stats = vaultStore.stats {
                 LabeledContent("题目", value: "\(stats.questionCount)")
                 LabeledContent("章节", value: "\(stats.chapters.count)")
             }
+            ForEach(vaultStore.vaults) { v in
+                Button {
+                    vaultStore.switchVault(path: v.path)
+                } label: {
+                    HStack {
+                        Text(v.name)
+                        if v.path == vaultStore.vaultPath {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                        }
+                        Spacer()
+                        if let last = v.lastOpened {
+                            Text(last)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .disabled(v.path == vaultStore.vaultPath)
+            }
+            Button("新建题库…") {
+                vaultNameInput = ""
+                showCreateVault = true
+            }
+            Button("重命名当前题库…") {
+                vaultNameInput = vaultStore.vaultName
+                showRenameVault = true
+            }
+            if let err = vaultStore.errorMessage {
+                Text(err)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("题库")
+        } footer: {
+            Text("题库位于 App「文件」目录；切换/新建后同步与浏览都作用于当前题库。重命名会改变远端同步目录名（除非在同步里指定了远端题库）。")
+        }
+        .alert("新建题库", isPresented: $showCreateVault) {
+            TextField("题库名称", text: $vaultNameInput)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+            Button("创建") { vaultStore.createVault(name: vaultNameInput) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("在「文件」目录创建同名文件夹并打开")
+        }
+        .alert("重命名当前题库", isPresented: $showRenameVault) {
+            TextField("题库名称", text: $vaultNameInput)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+            Button("重命名") { vaultStore.renameVault(name: vaultNameInput) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("目录改名后远端同步根随之改变；如需保持原远端目录，请在同步设置里指定远端题库")
         }
     }
 

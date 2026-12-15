@@ -299,6 +299,11 @@ void uniffi_qv_ffi_fn_func_qv_assistant_stop(RustCallStatus *_Nonnull out_status
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_CREATE_VAULT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_CREATE_VAULT
+RustBuffer uniffi_qv_ffi_fn_func_qv_create_vault(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_DRAW_SCOPE
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_DRAW_SCOPE
 RustBuffer uniffi_qv_ffi_fn_func_qv_draw_scope(RustBuffer req_json, RustCallStatus *_Nonnull out_status
@@ -370,6 +375,12 @@ RustBuffer uniffi_qv_ffi_fn_func_qv_knowledge_tags(RustCallStatus *_Nonnull out_
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_LIST_VAULTS
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_LIST_VAULTS
+RustBuffer uniffi_qv_ffi_fn_func_qv_list_vaults(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_OPEN_DEFAULT_VAULT
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_OPEN_DEFAULT_VAULT
 RustBuffer uniffi_qv_ffi_fn_func_qv_open_default_vault(RustCallStatus *_Nonnull out_status
@@ -382,6 +393,11 @@ RustBuffer uniffi_qv_ffi_fn_func_qv_open_last_vault(RustCallStatus *_Nonnull out
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_OPEN_VAULT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_OPEN_VAULT
+RustBuffer uniffi_qv_ffi_fn_func_qv_open_vault(RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_QUESTION
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_QUESTION
 RustBuffer uniffi_qv_ffi_fn_func_qv_question(RustBuffer id, RustCallStatus *_Nonnull out_status
@@ -390,6 +406,11 @@ RustBuffer uniffi_qv_ffi_fn_func_qv_question(RustBuffer id, RustCallStatus *_Non
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_REDRAW_ONE
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_REDRAW_ONE
 RustBuffer uniffi_qv_ffi_fn_func_qv_redraw_one(RustBuffer req_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_RENAME_VAULT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_RENAME_VAULT
+RustBuffer uniffi_qv_ffi_fn_func_qv_rename_vault(RustBuffer new_name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SAVE_SETTINGS
@@ -405,6 +426,11 @@ RustBuffer uniffi_qv_ffi_fn_func_qv_search(RustBuffer query, RustBuffer filter_j
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SET_EVENT_SINK
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SET_EVENT_SINK
 void uniffi_qv_ffi_fn_func_qv_set_event_sink(uint64_t sink, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SET_SYNC_VAULT_OVERRIDE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SET_SYNC_VAULT_OVERRIDE
+void uniffi_qv_ffi_fn_func_qv_set_sync_vault_override(RustBuffer name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SETTINGS
@@ -434,6 +460,12 @@ void uniffi_qv_ffi_fn_func_qv_sync_cancel(RustCallStatus *_Nonnull out_status
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_PREVIEW
 RustBuffer uniffi_qv_ffi_fn_func_qv_sync_preview(RustBuffer direction, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_REMOTE_VAULTS
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_REMOTE_VAULTS
+RustBuffer uniffi_qv_ffi_fn_func_qv_sync_remote_vaults(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_RUNNING
@@ -775,6 +807,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_assistant_stop(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_CREATE_VAULT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_CREATE_VAULT
+uint16_t uniffi_qv_ffi_checksum_func_qv_create_vault(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_DRAW_SCOPE
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_DRAW_SCOPE
 uint16_t uniffi_qv_ffi_checksum_func_qv_draw_scope(void
@@ -853,6 +891,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_knowledge_tags(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_LIST_VAULTS
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_LIST_VAULTS
+uint16_t uniffi_qv_ffi_checksum_func_qv_list_vaults(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_OPEN_DEFAULT_VAULT
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_OPEN_DEFAULT_VAULT
 uint16_t uniffi_qv_ffi_checksum_func_qv_open_default_vault(void
@@ -865,6 +909,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_open_last_vault(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_OPEN_VAULT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_OPEN_VAULT
+uint16_t uniffi_qv_ffi_checksum_func_qv_open_vault(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTION
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTION
 uint16_t uniffi_qv_ffi_checksum_func_qv_question(void
@@ -874,6 +924,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_question(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_REDRAW_ONE
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_REDRAW_ONE
 uint16_t uniffi_qv_ffi_checksum_func_qv_redraw_one(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_RENAME_VAULT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_RENAME_VAULT
+uint16_t uniffi_qv_ffi_checksum_func_qv_rename_vault(void
     
 );
 #endif
@@ -892,6 +948,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_search(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SET_EVENT_SINK
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SET_EVENT_SINK
 uint16_t uniffi_qv_ffi_checksum_func_qv_set_event_sink(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SET_SYNC_VAULT_OVERRIDE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SET_SYNC_VAULT_OVERRIDE
+uint16_t uniffi_qv_ffi_checksum_func_qv_set_sync_vault_override(void
     
 );
 #endif
@@ -922,6 +984,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_sync_cancel(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_PREVIEW
 uint16_t uniffi_qv_ffi_checksum_func_qv_sync_preview(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_REMOTE_VAULTS
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_REMOTE_VAULTS
+uint16_t uniffi_qv_ffi_checksum_func_qv_sync_remote_vaults(void
     
 );
 #endif

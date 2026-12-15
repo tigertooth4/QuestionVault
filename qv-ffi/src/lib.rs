@@ -294,6 +294,106 @@ pub fn qv_open_last_vault() -> Result<Option<String>, QvError> {
     open_vault_inner(v, &path).map(Some)
 }
 
+/// 已注册题库列表（名称/路径/最近打开），供 iPhone 设置页切换题库。
+#[uniffi::export]
+pub fn qv_list_vaults() -> Result<String, QvError> {
+    let vs = quizvault_core::vault::list_vaults().map_err(err)?;
+    let rows: Vec<serde_json::Value> = vs
+        .iter()
+        .map(|v| {
+            serde_json::json!({
+                "name": v.name,
+                "path": v.path,
+                "last_opened": v.last_opened,
+            })
+        })
+        .collect();
+    to_json(&rows)
+}
+
+/// 打开指定路径的已注册题库（切换题库）。
+#[uniffi::export]
+pub fn qv_open_vault(path: String) -> Result<String, QvError> {
+    let v = Vault::open(Path::new(&path)).map_err(err)?;
+    quizvault_core::vault::touch_vault(&path).map_err(err)?;
+    open_vault_inner(v, &path)
+}
+
+fn validate_vault_name(name: &str) -> Result<(), QvError> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') {
+        return Err(msg_err("题库名不能为空、不能含路径分隔符、不能以点开头"));
+    }
+    Ok(())
+}
+
+/// 在容器 Documents 下新建 named 题库并打开。
+#[uniffi::export]
+pub fn qv_create_vault(name: String) -> Result<String, QvError> {
+    let name = name.trim().to_string();
+    validate_vault_name(&name)?;
+    let parent = default_vault_root()?
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| msg_err("无法确定题库父目录"))?;
+    let root = parent.join(&name);
+    if root.exists() {
+        return Err(msg_err("同名目录已存在，请换个名称或直接切换过去"));
+    }
+    let v = Vault::create(&root).map_err(err)?;
+    let path = root.to_string_lossy().to_string();
+    quizvault_core::vault::register_vault(&name, &root).map_err(err)?;
+    quizvault_core::vault::touch_vault(&path).map_err(err)?;
+    open_vault_inner(v, &path)
+}
+
+/// 重命名当前题库目录（同步远端根随之改变），并重开。
+#[uniffi::export]
+pub fn qv_rename_vault(new_name: String) -> Result<String, QvError> {
+    let new_name = new_name.trim().to_string();
+    validate_vault_name(&new_name)?;
+    let old = vault_root()?;
+    let parent = old
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| msg_err("无法确定题库父目录"))?;
+    let new = parent.join(&new_name);
+    if new.exists() {
+        return Err(msg_err("同名目录已存在"));
+    }
+    // 先释放打开句柄（含文件锁）再改名
+    {
+        let mut st = state().lock().map_err(|_| lock_err())?;
+        st.current = None;
+    }
+    fs::rename(&old, &new).map_err(|e| err(e.into()))?;
+    let old_path = old.to_string_lossy().to_string();
+    let new_path = new.to_string_lossy().to_string();
+    let _ = quizvault_core::vault::unregister_vault(&old_path);
+    quizvault_core::vault::register_vault(&new_name, &new).map_err(err)?;
+    quizvault_core::vault::touch_vault(&new_path).map_err(err)?;
+    let v = Vault::open(&new).map_err(err)?;
+    open_vault_inner(v, &new_path)
+}
+
+/// 远端一级题库目录名列表（选取要同步的题库）。
+#[uniffi::export]
+pub fn qv_sync_remote_vaults() -> Result<String, QvError> {
+    let cfg = sync_config()?;
+    let names = quizvault_core::sync::list_remote_vaults(&cfg).map_err(err)?;
+    to_json(&names)
+}
+
+/// 设置远端题库名覆盖（空串 = 跟随本地题库目录名）。
+#[uniffi::export]
+pub fn qv_set_sync_vault_override(name: String) {
+    let trimmed = name.trim().to_string();
+    quizvault_core::sync::set_remote_vault_override(if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    });
+}
+
 /// 题库统计（题数、章节分布、题型、来源等）。对应桌面端 vault_stats。
 #[uniffi::export]
 pub fn qv_vault_stats() -> Result<String, QvError> {

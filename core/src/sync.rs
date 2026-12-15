@@ -430,14 +430,54 @@ fn vault_key(vault_root: &Path) -> String {
 }
 
 /// 本库在远端实际使用的根：「远程目录（剥重后）/vault_key」；远程目录为空时用 /vault_key。
+/// v0.48.1：iPhone 版允许显式指定远端题库名（本地默认题库名与远端不一致时仍能同步），
+/// 通过 set_remote_vault_override 设置；桌面端不设置则行为不变。
 fn vault_remote_root(cfg: &WebDavConfig, vault_root: &Path) -> String {
     let base = norm_remote_dir_for(&cfg.remote_dir, &cfg.server_url);
-    let key = vault_key(vault_root);
+    let key = remote_vault_override()
+        .unwrap_or_else(|| vault_key(vault_root));
     if base.is_empty() {
         format!("/{key}")
     } else {
         format!("{base}/{key}")
     }
+}
+
+static REMOTE_VAULT_OVERRIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 设置/清除远端题库名覆盖（空串 = 清除，回退到本地目录名）。
+pub fn set_remote_vault_override(name: Option<String>) {
+    if let Ok(mut g) = REMOTE_VAULT_OVERRIDE.lock() {
+        *g = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+}
+
+fn remote_vault_override() -> Option<String> {
+    REMOTE_VAULT_OVERRIDE.lock().ok().and_then(|g| g.clone())
+}
+
+/// 列出远端「远程目录」下的一级题库目录名（供 iPhone 版选取要同步的题库）。
+/// 排除隐藏目录与 `_qv_app` 等应用内部目录。
+pub fn list_remote_vaults(cfg: &WebDavConfig) -> Result<Vec<String>> {
+    let client = DavClient::new_with_timeout(cfg, 15)?;
+    let base = norm_remote_dir_for(&cfg.remote_dir, &cfg.server_url);
+    let dir = if base.is_empty() { "/".to_string() } else { base };
+    let (entries, _status) = client.list_dir(&dir)?;
+    let mut names: Vec<String> = entries
+        .iter()
+        .filter(|e| e.is_dir)
+        .filter_map(|e| {
+            let name = e.href.trim_end_matches('/').rsplit('/').next()?.to_string();
+            if name.is_empty() || name.starts_with('.') || name.starts_with('_') {
+                None
+            } else {
+                Some(name)
+            }
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 fn norm_remote_dir(dir: &str) -> String {

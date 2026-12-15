@@ -27,6 +27,36 @@ enum QvBridge {
         try decode(OpenResult.self, from: qvOpenDefaultVault())
     }
 
+    /// 已注册题库列表（切换题库用）。
+    static func listVaults() throws -> [VaultEntry] {
+        try decode([VaultEntry].self, from: qvListVaults())
+    }
+
+    /// 切换到指定路径的题库。
+    static func openVault(path: String) throws -> OpenResult {
+        try decode(OpenResult.self, from: qvOpenVault(path: path))
+    }
+
+    /// 新建 named 题库并打开。
+    static func createVault(name: String) throws -> OpenResult {
+        try decode(OpenResult.self, from: qvCreateVault(name: name))
+    }
+
+    /// 重命名当前题库目录并重开。
+    static func renameVault(name: String) throws -> OpenResult {
+        try decode(OpenResult.self, from: qvRenameVault(newName: name))
+    }
+
+    /// 远端一级题库目录名（选取要同步的题库）。
+    static func syncRemoteVaults() throws -> [String] {
+        try decode([String].self, from: qvSyncRemoteVaults())
+    }
+
+    /// 设置远端题库名覆盖（空串 = 跟随本地目录名）。
+    static func setSyncVaultOverride(_ name: String) {
+        qvSetSyncVaultOverride(name: name)
+    }
+
     static func vaultStats() throws -> VaultStats {
         try decode(VaultStats.self, from: qvVaultStats())
     }

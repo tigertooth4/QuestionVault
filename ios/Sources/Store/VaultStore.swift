@@ -11,6 +11,7 @@ final class VaultStore: ObservableObject {
     @Published var stats: VaultStats?
     @Published var chapterTree: [ChapterNode] = []
     @Published var errorMessage: String?
+    @Published var vaults: [VaultEntry] = []
 
     enum Phase {
         case starting   // 启动中（正在尝试打开最近题库）
@@ -50,6 +51,73 @@ final class VaultStore: ObservableObject {
                 await MainActor.run {
                     self.phase = .welcome
                     self.errorMessage = String(describing: error)
+                }
+            }
+        }
+    }
+
+    /// 设置页题库列表：拉取已注册题库。
+    func loadVaults() {
+        Task.detached {
+            do {
+                let vs = try QvBridge.listVaults()
+                await MainActor.run { self.vaults = vs }
+            } catch {
+                await MainActor.run { self.errorMessage = String(describing: error) }
+            }
+        }
+    }
+
+    /// 切换到已注册题库。
+    func switchVault(path: String) {
+        guard path != vaultPath else { return }
+        phase = .busy("正在切换题库…")
+        errorMessage = nil
+        Task.detached {
+            do {
+                let result = try QvBridge.openVault(path: path)
+                await self.applyOpen(result)
+                await MainActor.run { self.loadVaults() }
+            } catch {
+                await MainActor.run {
+                    self.errorMessage = String(describing: error)
+                    self.phase = self.vaultPath.isEmpty ? .welcome : .opened
+                }
+            }
+        }
+    }
+
+    /// 新建 named 题库并打开。
+    func createVault(name: String) {
+        phase = .busy("正在创建题库…")
+        errorMessage = nil
+        Task.detached {
+            do {
+                let result = try QvBridge.createVault(name: name)
+                await self.applyOpen(result)
+                await MainActor.run { self.loadVaults() }
+            } catch {
+                await MainActor.run {
+                    self.errorMessage = String(describing: error)
+                    self.phase = self.vaultPath.isEmpty ? .welcome : .opened
+                }
+            }
+        }
+    }
+
+    /// 重命名当前题库（远端同步根随之改变）。
+    func renameVault(name: String) {
+        phase = .busy("正在重命名题库…")
+        errorMessage = nil
+        Task.detached {
+            do {
+                let result = try QvBridge.renameVault(name: name)
+                await self.applyOpen(result)
+                await MainActor.run { self.loadVaults() }
+            } catch {
+                await MainActor.run {
+                    self.errorMessage = String(describing: error)
+                    self.phase = .opened
                 }
             }
         }

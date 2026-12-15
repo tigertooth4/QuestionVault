@@ -8,6 +8,19 @@ struct OpenResult: Codable {
     let stats: VaultStats
 }
 
+/// 已注册题库条目（设置页切换题库用）
+struct VaultEntry: Codable, Identifiable {
+    let name: String
+    let path: String
+    let lastOpened: String?
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case name, path
+        case lastOpened = "last_opened"
+    }
+}
+
 struct VaultStats: Codable {
     let questionCount: Int
     let inboxCount: Int

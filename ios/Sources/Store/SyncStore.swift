@@ -56,6 +56,55 @@ final class SyncStore: ObservableObject {
     /// 镜像方向待确认的预览
     @Published var pendingPreview: (direction: QvSyncDirection, preview: MirrorPreview)?
 
+    // MARK: 远端题库选取（v0.48.1：本地默认题库名与远端不一致时仍可同步）
+
+    /// 空串 = 跟随本地题库目录名；否则同步打到远端同名题库目录
+    @Published var remoteVaultOverride = ""
+    @Published var remoteVaults: [String] = []
+    @Published var loadingRemoteVaults = false
+    private var boundVaultPath = ""
+    private static let overrideKey = "qv.syncRemoteVaultOverride"
+
+    /// 绑定当前题库路径并恢复其远端题库名覆盖（设置页 onAppear / 切库后调用）。
+    func bindVault(path: String) {
+        boundVaultPath = path
+        let map = UserDefaults.standard.dictionary(forKey: Self.overrideKey) as? [String: String] ?? [:]
+        remoteVaultOverride = map[path] ?? ""
+        QvBridge.setSyncVaultOverride(remoteVaultOverride)
+    }
+
+    func setRemoteVaultOverride(_ name: String) {
+        remoteVaultOverride = name
+        var map = UserDefaults.standard.dictionary(forKey: Self.overrideKey) as? [String: String] ?? [:]
+        if name.isEmpty {
+            map.removeValue(forKey: boundVaultPath)
+        } else {
+            map[boundVaultPath] = name
+        }
+        UserDefaults.standard.set(map, forKey: Self.overrideKey)
+        QvBridge.setSyncVaultOverride(name)
+        refreshStatus()
+    }
+
+    /// 拉取远端一级题库目录名（供选取）。
+    func loadRemoteVaults() {
+        loadingRemoteVaults = true
+        Task.detached {
+            do {
+                let names = try QvBridge.syncRemoteVaults()
+                await MainActor.run {
+                    self.remoteVaults = names
+                    self.loadingRemoteVaults = false
+                }
+            } catch {
+                await MainActor.run {
+                    self.banner = String(describing: error)
+                    self.loadingRemoteVaults = false
+                }
+            }
+        }
+    }
+
     private var sink: QvEventSinkImpl?
 
     // MARK: 事件出口（App 启动时注册一次）
@@ -255,6 +304,7 @@ final class SyncStore: ObservableObject {
 
     /// 轻量状态检查（待传/待下载数）。
     func refreshStatus() {
+        QvBridge.setSyncVaultOverride(remoteVaultOverride)
         Task.detached {
             do {
                 let r = try QvBridge.syncStatus()
@@ -276,6 +326,7 @@ final class SyncStore: ObservableObject {
     /// （与桌面端同一防误删规则：预览 blocked 或删除超过对侧一半则阻止）。
     func startSync() {
         saveSettings()
+        QvBridge.setSyncVaultOverride(remoteVaultOverride)
         banner = nil
         if direction == .merge {
             do {
@@ -309,6 +360,7 @@ final class SyncStore: ObservableObject {
     func confirmMirrorSync() {
         guard let pending = pendingPreview else { return }
         pendingPreview = nil
+        QvBridge.setSyncVaultOverride(remoteVaultOverride)
         do {
             try QvBridge.syncStart(fullCheck: fullCheck, direction: pending.direction)
             running = true
