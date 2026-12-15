@@ -399,6 +399,38 @@ fileprivate class UniffiHandleMap<T> {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterBool : FfiConverter {
     typealias FfiType = Int8
     typealias SwiftType = Bool
@@ -652,6 +684,183 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     }
 }
 /**
+ * 答复写操作审批（approval_id 须与事件里的一致；一轮最多一个挂起）。
+ */
+public func qvAssistantApprove(approvalId: UInt64, allow: Bool) {try! rustCall() {
+    uniffi_qv_ffi_fn_func_qv_assistant_approve(
+        FfiConverterUInt64.lower(approvalId),
+        FfiConverterBool.lower(allow),$0
+    )
+}
+}
+/**
+ * 清空会话上下文（新开一轮对话）。对应桌面端 assistant_clear_session_cmd。
+ */
+public func qvAssistantClearSession() {try! rustCall() {
+    uniffi_qv_ffi_fn_func_qv_assistant_clear_session($0
+    )
+}
+}
+/**
+ * 助手是否正在回复。
+ */
+public func qvAssistantRunning() -> Bool {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_qv_ffi_fn_func_qv_assistant_running($0
+    )
+})
+}
+/**
+ * 发送一条用户消息：后台线程跑 agent 循环（流式 LLM + 工具），
+ * 增量/工具/审批/完成/错误经事件推送（kind = "assistant-event"）。
+ * selected_json = 选中的题目 id JSON 数组（拼【界面选中】上下文；无选中传 "[]"）。
+ * 对应桌面端 assistant_send_cmd。
+ */
+public func qvAssistantSend(text: String, selectedJson: String)throws  {try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_assistant_send(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(selectedJson),$0
+    )
+}
+}
+/**
+ * 停止当前回复（打断 LLM 流/工具循环；挂起的审批视为拒绝）。
+ */
+public func qvAssistantStop() {try! rustCall() {
+    uniffi_qv_ffi_fn_func_qv_assistant_stop($0
+    )
+}
+}
+/**
+ * 范围抽题（随机抽 count 道）。req_json = ScopeDrawRequest 的 JSON。
+ * 对应桌面端 exam_draw_scope。
+ */
+public func qvDrawScope(reqJson: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_draw_scope(
+        FfiConverterString.lower(reqJson),$0
+    )
+})
+}
+/**
+ * 新建试卷（把抽好的题目存下来）。对应桌面端 create_exam。
+ * question_ids_json = JSON 字符串数组。scores v1 留空（沿用题目自带分值）。
+ */
+public func qvExamCreate(name: String, questionIdsJson: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_exam_create(
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(questionIdsJson),$0
+    )
+})
+}
+/**
+ * 删除试卷。对应桌面端 delete_exam。
+ */
+public func qvExamDelete(id: String)throws  {try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_exam_delete(
+        FfiConverterString.lower(id),$0
+    )
+}
+}
+/**
+ * 已保存的试卷列表。对应桌面端 list_exams。
+ */
+public func qvExamList()throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_exam_list($0
+    )
+})
+}
+/**
+ * 中断进行中的导入（已完成的页保留在待入库队列）。
+ */
+public func qvImportCancel() {try! rustCall() {
+    uniffi_qv_ffi_fn_func_qv_import_cancel($0
+    )
+}
+}
+/**
+ * 导入是否正在运行。
+ */
+public func qvImportRunning() -> Bool {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_qv_ffi_fn_func_qv_import_running($0
+    )
+})
+}
+/**
+ * 启动一次导入（后台线程，进度走 kind="import-progress" 事件，
+ * 完成/失败走 import-done / import-error）。
+ * images_json = 页图路径的 JSON 数组（Swift 侧把拍照/相册图片、PDF 渲染页统一成 png/jpg）；
+ * source/source_detail = 题目来源（与桌面端导入页同一语义）；
+ * screen_exercises = 智能筛选习题页；skip_examples = 不导入例题。
+ * 对应桌面端 import_start（输入限定 Images；PDF 由 Swift 侧 PDFKit 拆页）。
+ */
+public func qvImportStart(jobId: String, imagesJson: String, source: String, sourceDetail: String, screenExercises: Bool, skipExamples: Bool)throws  {try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_import_start(
+        FfiConverterString.lower(jobId),
+        FfiConverterString.lower(imagesJson),
+        FfiConverterString.lower(source),
+        FfiConverterString.lower(sourceDetail),
+        FfiConverterBool.lower(screenExercises),
+        FfiConverterBool.lower(skipExamples),$0
+    )
+}
+}
+/**
+ * 确认入库一题（移动到 questions/<章节>/，单独索引新题，不做全量重扫）。
+ * chapter 为空串 = 沿用题目 frontmatter 里的章节。
+ * 对应桌面端 accept_inbox。
+ */
+public func qvInboxAccept(batch: String, questionId: String, chapter: String)throws  {try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_inbox_accept(
+        FfiConverterString.lower(batch),
+        FfiConverterString.lower(questionId),
+        FfiConverterString.lower(chapter),$0
+    )
+}
+}
+/**
+ * 全部入库（逐题移动并单独索引），返回实际入库题数。对应桌面端 inbox_accept_batch。
+ */
+public func qvInboxAcceptAll()throws  -> UInt32 {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_inbox_accept_all($0
+    )
+})
+}
+/**
+ * 丢弃一题（从待入库删除）。对应桌面端 discard_inbox。
+ */
+public func qvInboxDiscard(batch: String, questionId: String)throws  {try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_inbox_discard(
+        FfiConverterString.lower(batch),
+        FfiConverterString.lower(questionId),$0
+    )
+}
+}
+/**
+ * 待入库队列。对应桌面端 list_inbox。
+ */
+public func qvInboxList()throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_inbox_list($0
+    )
+})
+}
+/**
+ * 读取待入库题目的 Markdown 原文（详情页展示用）。对应桌面端 read_inbox_question。
+ */
+public func qvInboxQuestion(batch: String, questionId: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_inbox_question(
+        FfiConverterString.lower(batch),
+        FfiConverterString.lower(questionId),$0
+    )
+})
+}
+/**
  * 知识点标签聚合（左栏标签云）。
  */
 public func qvKnowledgeTags()throws  -> String {
@@ -685,6 +894,16 @@ public func qvQuestion(id: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
     uniffi_qv_ffi_fn_func_qv_question(
         FfiConverterString.lower(id),$0
+    )
+})
+}
+/**
+ * 换一题：同范围同过滤，排除 exclude_ids，抽 1 道；无候选返回 null。
+ */
+public func qvRedrawOne(reqJson: String)throws  -> String? {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_redraw_one(
+        FfiConverterString.lower(reqJson),$0
     )
 })
 }
@@ -729,12 +948,42 @@ public func qvSettings()throws  -> String {
 })
 }
 /**
+ * 从 WebDAV 拉取应用设置并覆盖本机；设备专属字段（WebDAV 凭据等）保留。
+ * 对应桌面端 app_settings_pull_cmd。
+ */
+public func qvSettingsPull()throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_settings_pull($0
+    )
+})
+}
+/**
+ * 把当前本机设置上传覆盖 WebDAV 远端文件。对应桌面端 app_settings_push_cmd。
+ */
+public func qvSettingsPush()throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_settings_push($0
+    )
+})
+}
+/**
  * 取消进行中的同步（断点指纹已落盘，下次自动续传）。
  */
 public func qvSyncCancel() {try! rustCall() {
     uniffi_qv_ffi_fn_func_qv_sync_cancel($0
     )
 }
+}
+/**
+ * 镜像方向（push/pull）执行前的只读预览：将上传/下载/删除多少。
+ * 对应桌面端 sync_preview_cmd。
+ */
+public func qvSyncPreview(direction: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_sync_preview(
+        FfiConverterString.lower(direction),$0
+    )
+})
 }
 /**
  * 同步是否正在运行（Swift 侧刷新按钮状态用）。
@@ -747,11 +996,13 @@ public func qvSyncRunning() -> Bool {
 }
 /**
  * 启动一次同步（后台线程执行，进度/结果走事件）。
- * full_check = 「同步前全量校验远端」。对应桌面端 sync_start_cmd。
+ * full_check = 「同步前全量校验远端」；direction = merge/push/pull。
+ * 对应桌面端 sync_start_cmd。
  */
-public func qvSyncStart(fullCheck: Bool)throws  {try rustCallWithError(FfiConverterTypeQvError.lift) {
+public func qvSyncStart(fullCheck: Bool, direction: String)throws  {try rustCallWithError(FfiConverterTypeQvError.lift) {
     uniffi_qv_ffi_fn_func_qv_sync_start(
-        FfiConverterBool.lower(fullCheck),$0
+        FfiConverterBool.lower(fullCheck),
+        FfiConverterString.lower(direction),$0
     )
 }
 }
@@ -799,6 +1050,57 @@ private var initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_qv_ffi_checksum_func_qv_assistant_approve() != 39498) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_assistant_clear_session() != 15228) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_assistant_running() != 44778) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_assistant_send() != 61701) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_assistant_stop() != 35201) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_draw_scope() != 16299) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_exam_create() != 59560) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_exam_delete() != 29773) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_exam_list() != 49909) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_import_cancel() != 32815) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_import_running() != 58802) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_import_start() != 30760) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_inbox_accept() != 33804) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_inbox_accept_all() != 62491) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_inbox_discard() != 32305) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_inbox_list() != 44741) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_inbox_question() != 16810) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_qv_ffi_checksum_func_qv_knowledge_tags() != 28452) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -809,6 +1111,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_question() != 11781) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_redraw_one() != 61669) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_save_settings() != 29534) {
@@ -823,13 +1128,22 @@ private var initializationResult: InitializationResult = {
     if (uniffi_qv_ffi_checksum_func_qv_settings() != 5753) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_qv_ffi_checksum_func_qv_settings_pull() != 33683) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_settings_push() != 55076) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_qv_ffi_checksum_func_qv_sync_cancel() != 196) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_sync_preview() != 17150) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_sync_running() != 59036) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_qv_ffi_checksum_func_qv_sync_start() != 20929) {
+    if (uniffi_qv_ffi_checksum_func_qv_sync_start() != 55025) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_sync_status() != 3693) {

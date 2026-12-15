@@ -80,3 +80,13 @@ final class VaultStore: ObservableObject {
         chapterTree = QVChapterTree.build(s)
     }
 }
+
+/// 题库数据变更通知总线：助手写操作 / 同步完成 / 入库确认后
+/// 各 store 通过它让 VaultStore 重新统计（解环：VaultStore 不依赖其它 store）。
+@MainActor
+final class VaultStoreRefresh: ObservableObject {
+    static let shared = VaultStoreRefresh()
+    @Published var token = 0
+    private init() {}
+    func trigger() { token += 1 }
+}

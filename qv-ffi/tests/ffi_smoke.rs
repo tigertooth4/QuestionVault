@@ -127,6 +127,63 @@ fn ffi_full_flow() {
     let stats: serde_json::Value = serde_json::from_str(&stats).unwrap();
     assert_eq!(stats["question_count"], 1);
 
+    // 10. 组卷：抽题（固定种子可复现）→ 换一题 → 建卷/列表/删卷
+    let draw_req = serde_json::json!({
+        "chapters": [], "qtype": null, "difficulty": null, "knowledge": null,
+        "count": 1, "exclude_ids": [], "exclude_used": false, "seed": 42
+    });
+    let drawn = qv_draw_scope(draw_req.to_string()).expect("draw");
+    let drawn: serde_json::Value = serde_json::from_str(&drawn).unwrap();
+    assert_eq!(drawn["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(drawn["seed"], 42);
+    let drawn_id = drawn["questions"][0]["summary"]["id"].as_str().unwrap().to_string();
+
+    let redraw_req = serde_json::json!({
+        "chapters": [], "qtype": null, "difficulty": null, "knowledge": null,
+        "count": 1, "exclude_ids": [drawn_id], "exclude_used": false, "seed": 43
+    });
+    // 池子里只剩 1 道题且被排除 → 换题应返回 null
+    let none = qv_redraw_one(redraw_req.to_string()).expect("redraw");
+    assert!(none.is_none(), "expected None when pool exhausted, got {none:?}");
+
+    let exam = qv_exam_create("测试卷".into(), serde_json::json!([drawn_id]).to_string())
+        .expect("exam create");
+    let exam: serde_json::Value = serde_json::from_str(&exam).unwrap();
+    let exam_id = exam["id"].as_str().unwrap().to_string();
+    let exams = qv_exam_list().expect("exam list");
+    let exams: serde_json::Value = serde_json::from_str(&exams).unwrap();
+    assert!(exams.as_array().unwrap().iter().any(|e| e["id"] == exam_id));
+    qv_exam_delete(exam_id.clone()).expect("exam delete");
+    let exams = qv_exam_list().expect("exam list 2");
+    let exams: serde_json::Value = serde_json::from_str(&exams).unwrap();
+    assert!(!exams.as_array().unwrap().iter().any(|e| e["id"] == exam_id));
+
+    // 11. 待入库队列（无导入时为空；读取不崩）
+    let inbox = qv_inbox_list().expect("inbox");
+    let inbox: serde_json::Value = serde_json::from_str(&inbox).unwrap();
+    assert_eq!(inbox.as_array().unwrap().len(), 0);
+    assert!(!qv_import_running());
+
+    // 12. 助手未配置大模型时的中文报错（恢复 webdav 前先清 llm）
+    let e = qv_assistant_send("你好".into(), "[]".into()).unwrap_err();
+    match e {
+        QvError::Message { msg } => assert!(msg.contains("大模型"), "unexpected: {msg}"),
+    }
+    assert!(!qv_assistant_running());
+    qv_assistant_stop(); // 无回复在跑，应为无操作不崩
+    qv_assistant_clear_session();
+
+    // 13. 同步方向参数校验
+    let e = qv_sync_start(false, "sideways".into()).unwrap_err();
+    match e {
+        QvError::Message { msg } => assert!(msg.contains("同步方向"), "unexpected: {msg}"),
+    }
+    let e = qv_sync_preview("merge".into()).unwrap_err();
+    match e {
+        QvError::Message { msg } => assert!(msg.contains("镜像"), "unexpected: {msg}"),
+    }
+    assert!(!qv_sync_running());
+
     let opened_path = parsed["path"].as_str().unwrap().to_string();
     let _ = quizvault_core::vault::unregister_vault(&opened_path);
     std::fs::remove_dir_all(&root).ok();

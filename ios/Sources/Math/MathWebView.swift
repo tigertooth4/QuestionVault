@@ -31,6 +31,14 @@ final class QvSchemeHandler: NSObject, WKURLSchemeHandler {
             }
             let file = root.appendingPathComponent("questions").appendingPathComponent(rel)
             serve(file: file, task: urlSchemeTask)
+        } else if url.scheme == "qvinbox" {
+            // 待入库题目图片：<题库>/inbox/<批次>/q_<id>/<文件名>
+            guard let root = vaultRootURL else {
+                respond(urlSchemeTask, data: Data(), mime: "application/octet-stream")
+                return
+            }
+            let file = root.appendingPathComponent("inbox").appendingPathComponent(rel)
+            serve(file: file, task: urlSchemeTask)
         } else {
             urlSchemeTask.didFailWithError(NSError(domain: "QvScheme", code: -2))
         }
@@ -93,6 +101,7 @@ struct MathWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(QvSchemeHandler.shared, forURLScheme: "qvres")
         config.setURLSchemeHandler(QvSchemeHandler.shared, forURLScheme: "qvimg")
+        config.setURLSchemeHandler(QvSchemeHandler.shared, forURLScheme: "qvinbox")
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.isOpaque = false
         wv.backgroundColor = .clear
@@ -139,7 +148,7 @@ struct MathWebView: UIViewRepresentable {
             }
         }
 
-        /// 只允许 qvres/qvimg/about；http(s) 外链交给系统浏览器，其余拦截。
+        /// 只允许 qvres/qvimg/qvinbox/about；http(s) 外链交给系统浏览器，其余拦截。
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
@@ -150,7 +159,7 @@ struct MathWebView: UIViewRepresentable {
                 return
             }
             let s = url.scheme ?? ""
-            if s == "qvres" || s == "qvimg" || s == "about" {
+            if s == "qvres" || s == "qvimg" || s == "qvinbox" || s == "about" {
                 decisionHandler(.allow)
             } else if s == "http" || s == "https" {
                 UIApplication.shared.open(url)
@@ -165,9 +174,11 @@ struct MathWebView: UIViewRepresentable {
 enum QvHTML {
 
     /// 组装题目正文 HTML（注入 JSON 转义后的正文与图片目录）。
-    static func questionHTML(body: String, imageDir: String) -> String {
+    /// scheme 默认 qvimg（题库题目图片）；待入库图片传 qvinbox。
+    static func questionHTML(body: String, imageDir: String, scheme: String = "qvimg") -> String {
         let bodyJson = json(body)
         let dirJson = json(imageDir)
+        let schemeJson = json(scheme)
         return """
         <!DOCTYPE html>
         <html>
@@ -182,7 +193,7 @@ enum QvHTML {
         <body>
         <div class="qv-md" id="c"></div>
         <script>
-          document.getElementById('c').innerHTML = QV.renderBody(\(bodyJson), \(dirJson));
+          document.getElementById('c').innerHTML = QV.renderBody(\(bodyJson), \(dirJson), \(schemeJson));
         </script>
         </body>
         </html>

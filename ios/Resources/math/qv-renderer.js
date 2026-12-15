@@ -305,13 +305,15 @@
     }
   }
 
-  // ---------- 图片地址重写 → qvimg://（Swift 侧 WKURLSchemeHandler 服务）----------
-  function rewriteImages(html, imageDir) {
+  // ---------- 图片地址重写 → <scheme>://（Swift 侧 WKURLSchemeHandler 服务；
+  //            scheme 由调用方传入：题目图片 qvimg，待入库图片 qvvinbox 之 qvinbox）----------
+  function rewriteImages(html, imageDir, scheme) {
+    var proto = scheme || "qvimg";
     return html.replace(/<img([^>]+?)src="([^"]+)"/g, function (m, pre, src) {
-      if (/^(qvimg:|qvres:|https?:|data:)/i.test(src)) return m;
+      if (/^(qvimg:|qvinbox:|qvres:|https?:|data:)/i.test(src)) return m;
       var clean = src.split(/[?#]/)[0];
       if (!imageDir) return m;
-      return "<img" + pre + 'src="qvimg://' + imageDir + "/" + encodeURI(clean) + '"';
+      return "<img" + pre + 'src="' + proto + "://" + imageDir + "/" + encodeURI(clean) + '"';
     });
   }
 
@@ -328,7 +330,7 @@
   // ---------- 入口 ----------
   window.QV = {
     // 渲染题目正文 markdown → HTML。imageDir = 题目目录相对 questions/ 的路径（URL 编码后）。
-    renderBody: function (markdown, imageDir) {
+    renderBody: function (markdown, imageDir, scheme) {
       var md = normalizeTex(markdown || "");
       var segs = splitSegments(md);
       var html = "";
@@ -341,7 +343,7 @@
           html += rescued !== null ? rescued : marked.parse(seg.value);
         }
       }
-      html = rewriteImages(html, imageDir || "");
+      html = rewriteImages(html, imageDir || "", scheme);
       return sanitize(html);
     }
   };

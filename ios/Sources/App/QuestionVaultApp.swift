@@ -16,6 +16,10 @@ struct QuestionVaultApp: App {
                     syncStore.attachSink()
                     vaultStore.openLastOnLaunch()
                 }
+                /// 助手写操作 / 同步完成 / 入库确认后刷新题库统计与章节树
+                .onReceive(VaultStoreRefresh.shared.$token) { _ in
+                    vaultStore.rescan()
+                }
         }
     }
 }

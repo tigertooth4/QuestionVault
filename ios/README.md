@@ -1,60 +1,71 @@
-# QuestionVault iPhone 原生版（SwiftUI）
+# QuestionVault iPhone（SwiftUI 原生版）
 
-与桌面版（Tauri）和 iPad 版（Tauri iOS）共享同一个 Rust 核心 `quizvault-core`，
-UI 为 SwiftUI 原生重写。第 1 期范围：**只读核心 + WebDAV 同步**。
+Tauri 桌面版的 iPhone 原生移植：同一个 `quizvault-core`（Rust），同一套数据格式
+（Markdown 题库 + SQLite FTS5 派生索引 + `app_settings.json`），同一套 WebDAV 同步语义。
 
-## 架构
+设计目标：**只换壳不换芯**。UI 是 SwiftUI，但所有重活（解析、搜索、组卷、
+同步、智能助手、OCR 导入）都在 Rust 核心里跑，Swift 只做界面和系统桥接。
+
+## 当前状态（v0.48.0）
+
+- ✅ 完整题库浏览（目录树 / 章节题目列表 / 详情含 KaTeX 公式与配图）
+- ✅ 全文搜索（FTS5，高亮 + 筛选）
+- ✅ WebDAV 同步：合并 / 推送 / 拉取 三方向（镜像方向先预览、超 50% 删除拦截）
+- ✅ 设置同步：从远端拉取 / 推送到远端（含嵌入重置语义）
+- ✅ 设置项：服务器、凭据、嵌入、大模型（base_url/api_key/model）、
+  助手（write_mode/自动提交阈值）、OCR（token/api_url）
+- ✅ 题库助手：流式对话、工具调用展示、写盘审批（桌面版同款协议）
+- ✅ 智能组卷：圈范围抽题、逐题换题、保存/管理试卷
+- ✅ 导入题目（lite 版）：拍照 / 相册选图 / PDF（≤100 页，PDFKit 逐页渲染成图）
+  → 云端 OCR + 大模型切题 → 待入库队列（确认入库/丢弃、疑似重复提示）
+- ⬜ 编辑题目、导出、版本历史（后续版本）
+
+## 构建
+
+需要 macOS + Xcode + Rust 工具链（`cargo`）。
+
+```bash
+./ios/Scripts/build-rust-xcframework.sh   # 构建 qv-ffi → xcframework（首次必跑）
+open ios/QuestionVault.xcodeproj           # 选 iPhone 真机或模拟器，⌘R
+```
+
+改动 Rust（`qv-ffi` / `quizvault-core`）后必须重跑第一条脚本；
+只改 Swift 则直接 ⌘R。
+
+## 目录结构
 
 ```
 ios/
-├── QuestionVault.xcodeproj/   Xcode 工程（手写 pbxproj，Swift 文件在 Sources/ 下按目录分组）
-├── Sources/
-│   ├── App/                   @main 入口、版本号
-│   ├── Bridge/                UniFFI 生成绑定（QvBindings.swift）+ qv_ffiFFI.h/modulemap
-│   │                          QvBridge.swift = JSON 编解码封装、设置保真往返、事件出口
-│   ├── Models/                Codable 模型（JSON key 与 core serde 一致，snake_case）
-│   ├── Store/                 VaultStore（题库/章节树）、SyncStore（同步状态机）、QVChapter（树+中文排序）
-│   ├── Views/                 欢迎页 / 三标签主页 / 章节树 / 列表 / 详情 / 搜索 / 设置
-│   ├── Math/                  MathWebView：WKWebView + qvres/qvimg 自定义 scheme + 高度自适应
-│   └── Theme/                 颜色
-├── Resources/
-│   ├── katex/                 KaTeX 0.19.1（离线公式渲染，含字体）
-│   ├── math/                  marked + qv-renderer.js（桌面端数学修复管线的 JS 平移）
-│   └── Assets.xcassets/       应用图标
-├── Scripts/build-rust-xcframework.sh   构建 Rust 核心 → ios/Rust/QvCore.xcframework
-└── Rust/                      QvCore.xcframework 输出位置（git/tarball 不包含，脚本生成）
+  Scripts/build-rust-xcframework.sh   # cargo build --target aarch64-apple-ios 等
+  Sources/
+    App/        QuestionVaultApp（启动、文件目录准备）、QVVersion
+    Bridge/     QvBridge（Swift 封装 35 个 qv_* FFI 函数 + 事件回调）、
+                QvBindings/qv_ffiFFI（UniFFI 生成，勿手改）、module.modulemap
+    Models/     QvModels（章节/题目/同步预览/助手事件/试卷/待入库…）
+    Store/      VaultStore（题库状态）、SyncStore（同步+事件路由）、
+                AssistantStore、ImportStore、VaultStoreRefresh
+    Views/      HomeView（六页）、LibraryView、SearchView、QuestionView、
+                ComposeView、ImportView、InboxView、AssistantView、SettingsView
+    Math/       MathWebView（KaTeX 渲染 + qvimg/qvinbox 自定义 scheme）
+    Theme/      QVTheme
+  Resources/    题库样例 assets、KaTeX 资源、math/qv-renderer.js
+  QuestionVault.xcodeproj
 ```
 
-- **桥接**：`../qv-ffi/` crate（UniFFI）把 core 包成 13 个函数 + 事件回调，复杂类型走 JSON。
-- **数学渲染**：详情页正文在 WKWebView 里跑 qv-renderer.js（KaTeX + marked），
-  桌面端 v0.46.0 的全部修复已平移（宏表、≠ 折叠、分数线 transform、行距注入、
-  环境映射、OCR 符号纠偏、\$ 价格保护、跨行公式拼回、HTML 清洗），
-  沙盒 node 测试 18/18（qv-ffi 的 JS 管线改动了要同步更新测试）。
-- **图片**：正文里的 `imgN.png` 由 JS 重写为 `qvimg://<题目目录>/<文件名>`，
-  Swift 侧 scheme handler 从 `<题库>/questions/` 直接读文件，不经 base64。
-- **设置**：走 raw JSON object 往返，桌面端新增的设置字段不会被 iPhone 版丢掉。
+## 与桌面端的关系
 
-## Mac 构建（首次）
+- **数据完全互通**：iPhone 与桌面端指向同一个 WebDAV 目录即可互相同步
+  （推荐日常用「合并」，镜像方向先看预览）。
+- **功能对齐**：同步（三方向+设置同步）、题库助手、智能组卷、拍照/相册/PDF
+  导入 lite 版均与桌面版同语义，差异只在 UI。
+- **iOS 特有的简化**：PDF 不走 poppler，用 PDFKit 渲染成图片后喂 Images 输入；
+  助手的 python 工具与 git 提交在 iOS 上关闭；编辑器、导出、版本历史未移植。
+- **桌面模拟**：模拟器可用，相机类功能在模拟器上回退到相册。
 
-```bash
-cd QuestionVault
-./ios/Scripts/build-rust-xcframework.sh
-open ios/QuestionVault.xcodeproj
-```
+## 桥接细节
 
-1. 首次构建脚本会下载 iOS Rust target 并编译核心（几分钟）。
-2. Xcode 打开后：选 QuestionVault 目标 → Signing & Capabilities → Team 选你的 Apple ID。
-3. 连 iPhone，⌘R 运行（模拟器也可以，相机类功能本版没有）。
-
-## 与桌面端的差异（第 1 期）
-
-- 列表行用纯文本片段（snippet），数学渲染在详情页（桌面端列表渲染 KaTeX）。
-- 无：编辑、导入（拍照/OCR）、组卷、导出、版本历史、智能助手。
-- 同步只有「合并」方向（与桌面端手动同步默认一致）。
-- 题库固定在应用「文件」目录的 QuestionVault 文件夹（无多题库管理）。
-
-## 版本历史
-
-- **0.47.0**（2026-12-13）：iPhone 原生版第 1 期——打开/创建题库、章节树、
-  题目列表、详情（KaTeX 全修复管线）、全文搜索、WebDAV 同步（复用 core 同步引擎）、
-  深浅色随系统。新增 `qv-ffi` crate（UniFFI 桥接，含主机端冒烟测试）。
+- UniFFI：`qv-ffi` crate 暴露 `qv_*` 函数；Swift 侧 `QvBridge` 单例统一调用，
+  事件经 `register_sink` 单一路由（`SyncStore.route`）按 `kind` 分发给
+  同步/助手/导入三个 store。
+- 题库图片：Markdown 里的 `imgN.png` 经自定义 scheme `qvimg://`（inbox 用
+  `qvinbox://`）供 WKWebView 加载，根目录为 App 容器内题库根。

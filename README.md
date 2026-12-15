@@ -5,7 +5,22 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.47.4
+## 当前版本：v0.48.0
+
+### v0.48.0（2026-12-15）iPhone 版大功能补齐：同步三方向 / 题库助手 / 智能组卷 / 导入 lite
+> 以 GitHub 最新版（v0.47.4）为基线；qv-ffi 新增 22 个导出，Swift 侧新增 6 个文件（2 store + 4 视图），全部功能复用 quizvault-core，与桌面端同一引擎。
+
+- **同步设置（与桌面端设置页对齐）**：
+  - 题库同步三种方式：双向合并（默认，mtime 新者胜、双份保留、删除不传播）/ 以本地为准 / 以远端为准；镜像方向先出预览（将上传/下载/删除多少）再确认执行，删除数超过对侧一半被防误删保护阻止（`qv_sync_preview` + MirrorPreview）
+  - 设置同步：从 WebDAV 拉取设置 / 上传设置到 WebDAV（`qv_settings_pull/push`，设备专属字段保留本机；embedding 配置变化自动清旧向量）
+  - `qv_sync_start` 增加 direction 参数；每日自动全量校验只对合并方向触发（与桌面端一致）
+- **题库助手**（桌面端 v0.32.0 起功能的 iPhone 版）：流式对话（事件 kind=assistant-event，delta/tool/approval/done/error）、写操作审批弹窗（复用桌面端审批协议）、停止、清会话；写权限模式（询问/自动/只读）与阈值沿用设置；iOS 无 git 提交（core 已 cfg 掉）、无 python 工具（恒 false）
+- **智能组卷**（组卷工作台核心动作的 lite 版）：章节多选圈范围 + 题型/难度过滤 + 排除已用题 → `draw_from_scope` 随机抽题（种子可复现）→ 逐题换一题（`redraw_one`）→ 保存/查看/删除试卷；导出 LaTeX 不在本期（需 tectonic）
+- **导入题目 lite**：拍照（相机）/ 相册多选（≤50 张）/ PDF（≤100 页，Swift 侧 PDFKit 逐页渲染 PNG——core 的 poppler 拆页是桌面端方案，iOS 不可用），统一以 Images 输入进 core 导入管线（云端 PaddleOCR/视觉大模型 → 结构化 → 语义查重 → 待入库）；来源/来源说明/智能筛选/不导入例题与桌面端同语义；待入库队列支持预览（Markdown+图片，qvinbox:// 直读）、单题入库（可改章节）/丢弃/全部入库
+- **设置页新增**：大模型（base_url/api_key/model/vision_model）、助手（专用模型、写权限模式、免确认上限）、OCR（云服务/视觉大模型、token、端点）四段配置，设置保存只动这四段 + webdav，桌面端其余字段不丢
+- 相机用途说明（NSCameraUsageDescription）已加入构建设置；新增 qvinbox:// 图片 scheme（qv-renderer.js 的 renderBody 增可选 scheme 参数，向后兼容）
+- 验证：cargo check（core+qv-ffi）零警告、cargo test 177+1 全绿（FFI 冒烟新增组卷/助手/导入方向校验 5 组断言）、tsc、vite build；JS 渲染管线 18/18；Swift 侧静态评审（沙盒无 Swift 工具链，编译在用户 Mac 验证）
+- 说明：vitest 默认匹配会把 ios/Resources/math/qv-renderer.test.cjs 也抓进来报 ENOENT（相对路径读 marked.min.js）——上游基线即如此，该文件以 `node qv-renderer.test.cjs` 为准
 
 ### v0.47.4（2026-12-14）iPad 切模块与分隔条拖拽流畅度修复
 - **题库管理常驻 DOM**：与导入、组卷一致改用 `hidden` 切换显隐，不再在切模块时卸载整棵题库界面（章节树 + 题目列表 + 详情 + KaTeX）；切回题库管理不再重建界面，约半秒延迟消除，章节展开/滚动等状态也随页面保留

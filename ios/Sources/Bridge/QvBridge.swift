@@ -86,8 +86,12 @@ enum QvBridge {
         try decode(SyncStatusResult.self, from: qvSyncStatus())
     }
 
-    static func syncStart(fullCheck: Bool) throws {
-        try qvSyncStart(fullCheck: fullCheck)
+    static func syncStart(fullCheck: Bool, direction: QvSyncDirection = .merge) throws {
+        try qvSyncStart(fullCheck: fullCheck, direction: direction.rawValue)
+    }
+
+    static func syncPreview(direction: QvSyncDirection) throws -> MirrorPreview {
+        try decode(MirrorPreview.self, from: qvSyncPreview(direction: direction.rawValue))
     }
 
     static func syncCancel() {
@@ -96,6 +100,103 @@ enum QvBridge {
 
     static func syncRunning() -> Bool {
         qvSyncRunning()
+    }
+
+    /// 从 WebDAV 拉取应用设置（覆盖本机，设备专属字段保留）。会联网，后台线程调用。
+    static func settingsPull() throws -> SettingsSyncOutcome {
+        try decode(SettingsSyncOutcome.self, from: qvSettingsPull())
+    }
+
+    /// 把当前本机设置上传覆盖 WebDAV。会联网，后台线程调用。
+    static func settingsPush() throws -> SettingsSyncOutcome {
+        try decode(SettingsSyncOutcome.self, from: qvSettingsPush())
+    }
+
+    // MARK: 题库助手（后台线程约定同桌面端：send 内部自起线程）
+
+    static func assistantSend(text: String, selected: [String] = []) throws {
+        let ids = try encodeString(selected)
+        try qvAssistantSend(text: text, selectedJson: ids)
+    }
+
+    static func assistantStop() { qvAssistantStop() }
+
+    static func assistantApprove(id: UInt64, allow: Bool) { qvAssistantApprove(approvalId: id, allow: allow) }
+
+    static func assistantClearSession() { qvAssistantClearSession() }
+
+    static func assistantRunning() -> Bool { qvAssistantRunning() }
+
+    // MARK: 智能组卷
+
+    static func examList() throws -> [ExamSpec] {
+        try decode([ExamSpec].self, from: qvExamList())
+    }
+
+    static func examCreate(name: String, questionIds: [String]) throws -> ExamSpec {
+        let ids = try encodeString(questionIds)
+        return try decode(ExamSpec.self, from: qvExamCreate(name: name, questionIdsJson: ids))
+    }
+
+    static func examDelete(id: String) throws {
+        try qvExamDelete(id: id)
+    }
+
+    static func drawScope(_ req: ScopeDrawRequest) throws -> ComposeResult {
+        let json = try encodeString(req)
+        return try decode(ComposeResult.self, from: qvDrawScope(reqJson: json))
+    }
+
+    static func redrawOne(_ req: ScopeDrawRequest) throws -> ComposedQuestion? {
+        let json = try encodeString(req)
+        guard let s = try qvRedrawOne(reqJson: json) else { return nil }
+        return try decode(ComposedQuestion.self, from: s)
+    }
+
+    // MARK: 导入 / 待入库（start 内部自起后台线程）
+
+    static func importStart(
+        jobId: String,
+        images: [String],
+        source: String,
+        sourceDetail: String,
+        screenExercises: Bool,
+        skipExamples: Bool
+    ) throws {
+        let paths = try encodeString(images)
+        try qvImportStart(
+            jobId: jobId,
+            imagesJson: paths,
+            source: source,
+            sourceDetail: sourceDetail,
+            screenExercises: screenExercises,
+            skipExamples: skipExamples
+        )
+    }
+
+    static func importCancel() { qvImportCancel() }
+
+    static func importRunning() -> Bool { qvImportRunning() }
+
+    static func inboxList() throws -> [InboxItem] {
+        try decode([InboxItem].self, from: qvInboxList())
+    }
+
+    static func inboxAccept(batch: String, questionId: String, chapter: String = "") throws {
+        try qvInboxAccept(batch: batch, questionId: questionId, chapter: chapter)
+    }
+
+    static func inboxAcceptAll() throws -> Int {
+        Int(try qvInboxAcceptAll())
+    }
+
+    static func inboxDiscard(batch: String, questionId: String) throws {
+        try qvInboxDiscard(batch: batch, questionId: questionId)
+    }
+
+    /// 待入库题目的 Markdown 原文
+    static func inboxQuestion(batch: String, questionId: String) throws -> String {
+        try qvInboxQuestion(batch: batch, questionId: questionId)
     }
 }
 

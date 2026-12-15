@@ -29,7 +29,13 @@
 		QV0000000000000000000043 /* SyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000030 /* SyncStore.swift */; };
 		QV0000000000000000000044 /* VaultStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000031 /* VaultStore.swift */; };
 		QV0000000000000000000045 /* WelcomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000032 /* WelcomeView.swift */; };
-/* End PBXBuildFile section */
+		QV0000000000000000000050 /* AssistantStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000056 /* AssistantStore.swift */; };
+		QV0000000000000000000051 /* ImportStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000057 /* ImportStore.swift */; };
+		QV0000000000000000000052 /* AssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000058 /* AssistantView.swift */; };
+		QV0000000000000000000053 /* ComposeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV0000000000000000000059 /* ComposeView.swift */; };
+		QV0000000000000000000054 /* ImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000005A /* ImportView.swift */; };
+		QV0000000000000000000055 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = QV000000000000000000005B /* InboxView.swift */; };
+	/* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
 		QV000000000000000000001B /* Embed Frameworks */ = {
@@ -70,7 +76,13 @@
 		QV0000000000000000000033 /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.modulemap; path = module.modulemap; sourceTree = "<group>"; };
 		QV0000000000000000000034 /* qv_ffiFFI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = qv_ffiFFI.h; sourceTree = "<group>"; };
 		QV0000000000000000000048 /* QuestionVault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = QuestionVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
-/* End PBXFileReference section */
+		QV0000000000000000000056 /* AssistantStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantStore.swift; sourceTree = "<group>"; };
+		QV0000000000000000000057 /* ImportStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportStore.swift; sourceTree = "<group>"; };
+		QV0000000000000000000058 /* AssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantView.swift; sourceTree = "<group>"; };
+		QV0000000000000000000059 /* ComposeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeView.swift; sourceTree = "<group>"; };
+		QV000000000000000000005A /* ImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportView.swift; sourceTree = "<group>"; };
+		QV000000000000000000005B /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
+	/* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		QV0000000000000000000010 /* Frameworks */ = {
@@ -165,6 +177,8 @@
 		QV000000000000000000000B /* Store */ = {
 			isa = PBXGroup;
 			children = (
+				QV0000000000000000000056 /* AssistantStore.swift */,
+				QV0000000000000000000057 /* ImportStore.swift */,
 				QV0000000000000000000031 /* VaultStore.swift */,
 				QV0000000000000000000030 /* SyncStore.swift */,
 				QV0000000000000000000025 /* QvChapter.swift */,
@@ -183,6 +197,10 @@
 		QV000000000000000000000D /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				QV0000000000000000000058 /* AssistantView.swift */,
+				QV0000000000000000000059 /* ComposeView.swift */,
+				QV000000000000000000005A /* ImportView.swift */,
+				QV000000000000000000005B /* InboxView.swift */,
 				QV000000000000000000002A /* HomeView.swift */,
 				QV0000000000000000000029 /* BrowseView.swift */,
 				QV000000000000000000002C /* QuestionListView.swift */,
@@ -275,6 +293,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				QV0000000000000000000050 /* AssistantStore.swift in Sources */,
+				QV0000000000000000000051 /* ImportStore.swift in Sources */,
+				QV0000000000000000000052 /* AssistantView.swift in Sources */,
+				QV0000000000000000000053 /* ComposeView.swift in Sources */,
+				QV0000000000000000000054 /* ImportView.swift in Sources */,
+				QV0000000000000000000055 /* InboxView.swift in Sources */,
 				QV0000000000000000000040 /* QuestionVaultApp.swift in Sources */,
 				QV000000000000000000003B /* QVVersion.swift in Sources */,
 				QV0000000000000000000036 /* QvBindings.swift in Sources */,
@@ -325,13 +349,14 @@
 				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "集题";
+				INFOPLIST_KEY_NSCameraUsageDescription = "拍摄题目照片，用于导入题库";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.47.4;
+				MARKETING_VERSION = 0.48.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.questionvault.app.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -361,13 +386,14 @@
 				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "集题";
+				INFOPLIST_KEY_NSCameraUsageDescription = "拍摄题目照片，用于导入题库";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.47.4;
+				MARKETING_VERSION = 0.48.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.questionvault.app.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

@@ -202,3 +202,206 @@ enum QvSyncState: String {
     case error = "Error"
     case unknown
 }
+
+// MARK: - 同步扩展（v0.48.0）
+
+enum QvSyncDirection: String, CaseIterable, Identifiable {
+    case merge = "merge"
+    case push = "push"
+    case pull = "pull"
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .merge: return "双向合并"
+        case .push: return "以本地为准"
+        case .pull: return "以远端为准"
+        }
+    }
+    var help: String {
+        switch self {
+        case .merge: return "按修改时间新者胜，两端都改过的文件双份保留，不传播删除"
+        case .push: return "上传并使远端与本地一致（会删除远端多余文件）"
+        case .pull: return "下载并使本地与远端一致（本地多余文件移入 .qb/trash/ 可恢复）"
+        }
+    }
+}
+
+/// 镜像方向执行前预览（对应 core sync.rs MirrorPreview）
+struct MirrorPreview: Codable {
+    let uploads: Int
+    let downloads: Int
+    let deletesRemote: Int
+    let deletesLocal: Int
+    let unchanged: Int
+    let localCount: Int
+    let remoteCount: Int
+    /// 删除数超过对侧一半 → 执行时会被防误删阈值中止
+    let blocked: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case uploads, downloads, unchanged, blocked
+        case deletesRemote = "deletes_remote"
+        case deletesLocal = "deletes_local"
+        case localCount = "local_count"
+        case remoteCount = "remote_count"
+    }
+}
+
+/// 设置拉取/上传结果
+struct SettingsSyncOutcome: Codable {
+    let action: String
+    let remotePath: String
+    let updatedAt: Int
+    let embReset: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case remotePath = "remote_path"
+        case updatedAt = "updated_at"
+        case embReset = "emb_reset"
+    }
+}
+
+// MARK: - 智能组卷（v0.48.0）
+
+struct ExamSpec: Codable, Identifiable {
+    let id: String
+    let name: String
+    let questionIds: [String]
+    let created: String
+    let scores: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, created, scores
+        case questionIds = "question_ids"
+    }
+}
+
+struct ComposedQuestion: Codable, Identifiable {
+    let summary: QuestionSummary
+    let score: Double?
+    var id: String { summary.id }
+}
+
+struct ComposeResult: Codable {
+    let questions: [ComposedQuestion]
+    let warnings: [String]
+    let totalScore: Double
+    let seed: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case questions, warnings, seed
+        case totalScore = "total_score"
+    }
+}
+
+struct ScopeDrawRequest: Encodable {
+    var chapters: [String] = []
+    var qtype: String? = nil
+    var difficulty: Int? = nil
+    var knowledge: String? = nil
+    var count: Int = 10
+    var excludeIds: [String] = []
+    var excludeUsed = false
+    var seed: UInt64? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case chapters, qtype, difficulty, knowledge, count, seed
+        case excludeIds = "exclude_ids"
+        case excludeUsed = "exclude_used"
+    }
+}
+
+// MARK: - 导入 / 待入库（v0.48.0）
+
+struct ImportReport: Codable {
+    let jobId: String
+    let pages: Int
+    let questions: Int
+    let duplicates: Int
+    let batchDir: String
+    let errors: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case pages, questions, duplicates, errors
+        case jobId = "job_id"
+        case batchDir = "batch_dir"
+    }
+}
+
+/// 导入进度事件（core pipeline.rs ImportProgress；page_image 等大字段不取）
+struct ImportProgress: Codable {
+    let jobId: String
+    let phase: String
+    let current: Int
+    let total: Int
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case phase, current, total, message
+        case jobId = "job_id"
+    }
+}
+
+struct InboxItem: Codable, Identifiable {
+    let batch: String
+    let questionId: String
+    let qtype: String?
+    let chapter: String?
+    let difficulty: Int?
+    let source: String?
+    let sourceDetail: String?
+    let hasImages: Bool
+    let similarity: Double?
+    let duplicateOf: String?
+    let snippet: String
+
+    var id: String { "\(batch)/\(questionId)" }
+
+    enum CodingKeys: String, CodingKey {
+        case batch, qtype, chapter, difficulty, source, snippet, similarity
+        case questionId = "question_id"
+        case sourceDetail = "source_detail"
+        case hasImages = "has_images"
+        case duplicateOf = "duplicate_of"
+    }
+}
+
+// MARK: - 题库助手（v0.48.0）
+
+/// AgentEvent（core agent.rs）：kind = text|tool|approval|done|error
+struct AssistantEvent: Codable {
+    let kind: String
+    let text: String?
+    let tool: String?
+    let toolArgs: String?
+    let error: String?
+    let approvalId: UInt64?
+    let summary: String?
+    let affected: Int?
+    let detail: String?
+
+    enum CodingKeys: String, CodingKey {
+        case kind, text, tool, error, summary, detail, affected
+        case toolArgs = "tool_args"
+        case approvalId = "approval_id"
+    }
+}
+
+/// 一条聊天消息（text 为累积全文；delta 事件往里追加）
+struct AssistantMessage: Identifiable {
+    let id: UUID
+    var role: String   // "user" | "assistant"
+    var text: String
+    /// 本回合使用的工具名（展示用）
+    var tools: [String]
+    var isError: Bool
+}
+
+/// 挂起的写操作审批
+struct PendingApproval {
+    let id: UInt64
+    let summary: String
+    let affected: Int
+    let detail: String?
+}

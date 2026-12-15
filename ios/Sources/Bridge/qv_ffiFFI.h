@@ -271,6 +271,99 @@ typedef struct UniffiVTableCallbackInterfaceQvEventSink {
 void uniffi_qv_ffi_fn_init_callback_vtable_qveventsink(UniffiVTableCallbackInterfaceQvEventSink* _Nonnull vtable
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_APPROVE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_APPROVE
+void uniffi_qv_ffi_fn_func_qv_assistant_approve(uint64_t approval_id, int8_t allow, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_CLEAR_SESSION
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_CLEAR_SESSION
+void uniffi_qv_ffi_fn_func_qv_assistant_clear_session(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_RUNNING
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_RUNNING
+int8_t uniffi_qv_ffi_fn_func_qv_assistant_running(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_SEND
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_SEND
+void uniffi_qv_ffi_fn_func_qv_assistant_send(RustBuffer text, RustBuffer selected_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_STOP
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_ASSISTANT_STOP
+void uniffi_qv_ffi_fn_func_qv_assistant_stop(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_DRAW_SCOPE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_DRAW_SCOPE
+RustBuffer uniffi_qv_ffi_fn_func_qv_draw_scope(RustBuffer req_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_EXAM_CREATE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_EXAM_CREATE
+RustBuffer uniffi_qv_ffi_fn_func_qv_exam_create(RustBuffer name, RustBuffer question_ids_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_EXAM_DELETE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_EXAM_DELETE
+void uniffi_qv_ffi_fn_func_qv_exam_delete(RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_EXAM_LIST
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_EXAM_LIST
+RustBuffer uniffi_qv_ffi_fn_func_qv_exam_list(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_IMPORT_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_IMPORT_CANCEL
+void uniffi_qv_ffi_fn_func_qv_import_cancel(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_IMPORT_RUNNING
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_IMPORT_RUNNING
+int8_t uniffi_qv_ffi_fn_func_qv_import_running(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_IMPORT_START
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_IMPORT_START
+void uniffi_qv_ffi_fn_func_qv_import_start(RustBuffer job_id, RustBuffer images_json, RustBuffer source, RustBuffer source_detail, int8_t screen_exercises, int8_t skip_examples, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_ACCEPT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_ACCEPT
+void uniffi_qv_ffi_fn_func_qv_inbox_accept(RustBuffer batch, RustBuffer question_id, RustBuffer chapter, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_ACCEPT_ALL
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_ACCEPT_ALL
+uint32_t uniffi_qv_ffi_fn_func_qv_inbox_accept_all(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_DISCARD
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_DISCARD
+void uniffi_qv_ffi_fn_func_qv_inbox_discard(RustBuffer batch, RustBuffer question_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_LIST
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_LIST
+RustBuffer uniffi_qv_ffi_fn_func_qv_inbox_list(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_QUESTION
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_INBOX_QUESTION
+RustBuffer uniffi_qv_ffi_fn_func_qv_inbox_question(RustBuffer batch, RustBuffer question_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_KNOWLEDGE_TAGS
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_KNOWLEDGE_TAGS
 RustBuffer uniffi_qv_ffi_fn_func_qv_knowledge_tags(RustCallStatus *_Nonnull out_status
@@ -294,6 +387,11 @@ RustBuffer uniffi_qv_ffi_fn_func_qv_open_last_vault(RustCallStatus *_Nonnull out
 RustBuffer uniffi_qv_ffi_fn_func_qv_question(RustBuffer id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_REDRAW_ONE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_REDRAW_ONE
+RustBuffer uniffi_qv_ffi_fn_func_qv_redraw_one(RustBuffer req_json, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SAVE_SETTINGS
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SAVE_SETTINGS
 RustBuffer uniffi_qv_ffi_fn_func_qv_save_settings(RustBuffer settings_json, RustCallStatus *_Nonnull out_status
@@ -315,10 +413,27 @@ RustBuffer uniffi_qv_ffi_fn_func_qv_settings(RustCallStatus *_Nonnull out_status
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SETTINGS_PULL
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SETTINGS_PULL
+RustBuffer uniffi_qv_ffi_fn_func_qv_settings_pull(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SETTINGS_PUSH
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SETTINGS_PUSH
+RustBuffer uniffi_qv_ffi_fn_func_qv_settings_push(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_CANCEL
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_CANCEL
 void uniffi_qv_ffi_fn_func_qv_sync_cancel(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_PREVIEW
+RustBuffer uniffi_qv_ffi_fn_func_qv_sync_preview(RustBuffer direction, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_RUNNING
@@ -329,7 +444,7 @@ int8_t uniffi_qv_ffi_fn_func_qv_sync_running(RustCallStatus *_Nonnull out_status
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_START
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_START
-void uniffi_qv_ffi_fn_func_qv_sync_start(int8_t full_check, RustCallStatus *_Nonnull out_status
+void uniffi_qv_ffi_fn_func_qv_sync_start(int8_t full_check, RustBuffer direction, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_SYNC_STATUS
@@ -630,6 +745,108 @@ void ffi_qv_ffi_rust_future_free_void(uint64_t handle
 void ffi_qv_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_APPROVE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_APPROVE
+uint16_t uniffi_qv_ffi_checksum_func_qv_assistant_approve(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_CLEAR_SESSION
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_CLEAR_SESSION
+uint16_t uniffi_qv_ffi_checksum_func_qv_assistant_clear_session(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_RUNNING
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_RUNNING
+uint16_t uniffi_qv_ffi_checksum_func_qv_assistant_running(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_SEND
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_SEND
+uint16_t uniffi_qv_ffi_checksum_func_qv_assistant_send(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_STOP
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_ASSISTANT_STOP
+uint16_t uniffi_qv_ffi_checksum_func_qv_assistant_stop(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_DRAW_SCOPE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_DRAW_SCOPE
+uint16_t uniffi_qv_ffi_checksum_func_qv_draw_scope(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_EXAM_CREATE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_EXAM_CREATE
+uint16_t uniffi_qv_ffi_checksum_func_qv_exam_create(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_EXAM_DELETE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_EXAM_DELETE
+uint16_t uniffi_qv_ffi_checksum_func_qv_exam_delete(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_EXAM_LIST
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_EXAM_LIST
+uint16_t uniffi_qv_ffi_checksum_func_qv_exam_list(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_IMPORT_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_IMPORT_CANCEL
+uint16_t uniffi_qv_ffi_checksum_func_qv_import_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_IMPORT_RUNNING
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_IMPORT_RUNNING
+uint16_t uniffi_qv_ffi_checksum_func_qv_import_running(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_IMPORT_START
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_IMPORT_START
+uint16_t uniffi_qv_ffi_checksum_func_qv_import_start(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_ACCEPT
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_ACCEPT
+uint16_t uniffi_qv_ffi_checksum_func_qv_inbox_accept(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_ACCEPT_ALL
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_ACCEPT_ALL
+uint16_t uniffi_qv_ffi_checksum_func_qv_inbox_accept_all(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_DISCARD
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_DISCARD
+uint16_t uniffi_qv_ffi_checksum_func_qv_inbox_discard(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_LIST
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_LIST
+uint16_t uniffi_qv_ffi_checksum_func_qv_inbox_list(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_QUESTION
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_INBOX_QUESTION
+uint16_t uniffi_qv_ffi_checksum_func_qv_inbox_question(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_KNOWLEDGE_TAGS
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_KNOWLEDGE_TAGS
 uint16_t uniffi_qv_ffi_checksum_func_qv_knowledge_tags(void
@@ -651,6 +868,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_open_last_vault(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTION
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTION
 uint16_t uniffi_qv_ffi_checksum_func_qv_question(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_REDRAW_ONE
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_REDRAW_ONE
+uint16_t uniffi_qv_ffi_checksum_func_qv_redraw_one(void
     
 );
 #endif
@@ -678,9 +901,27 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_settings(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SETTINGS_PULL
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SETTINGS_PULL
+uint16_t uniffi_qv_ffi_checksum_func_qv_settings_pull(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SETTINGS_PUSH
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SETTINGS_PUSH
+uint16_t uniffi_qv_ffi_checksum_func_qv_settings_push(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_CANCEL
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_CANCEL
 uint16_t uniffi_qv_ffi_checksum_func_qv_sync_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_SYNC_PREVIEW
+uint16_t uniffi_qv_ffi_checksum_func_qv_sync_preview(void
     
 );
 #endif
