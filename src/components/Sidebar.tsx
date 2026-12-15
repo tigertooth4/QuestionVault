@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { api, type KnowledgeTag, type VaultStats } from "../lib/api";
 import { beginDrag, dragClickSuppressed, ensureDragListeners, getDragPayload, onDragEvent, type DragPayload } from "../lib/dndBus";
 import { buildChapterTree, collectSubtreePaths, type ChapterNode } from "../lib/chapterTree";
@@ -85,6 +85,7 @@ export default function Sidebar({
   onQuestionsChanged,
   onQuestionsDropped,
   width = 240,
+  paneRef,
 }: {
   stats: VaultStats;
   filter: FilterState;
@@ -97,6 +98,8 @@ export default function Sidebar({
   onQuestionsDropped?: () => void;
   /** 栏宽（px，由父级拖拽分隔条控制） */
   width?: number;
+  /** v0.47.4：父级拖拽期间直改根节点宽度，避免每次 pointermove 都触发 React 重渲染 */
+  paneRef?: RefObject<HTMLDivElement | null>;
 }) {
   // v0.19.0：知识点改为纯标签云点选（回车输入填空已移除）
   const set = (patch: Partial<FilterState>) => onChange({ ...filter, ...patch });
@@ -618,6 +621,7 @@ export default function Sidebar({
 
   return (
     <div
+      ref={paneRef}
       className="bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col h-full overflow-y-auto qv-nosel"
       style={{ width, minWidth: 150 }}
     >

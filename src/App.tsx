@@ -193,6 +193,9 @@ export default function App() {
    * 详情栏最小宽 = 原先有效最小宽（列表拉满 600 时详情所剩宽度）的 50%，
    * 宽屏下右分割线可以继续右移，列表栏更宽。行宽来自 listRowRef 实测。 */
   const listRowRef = useRef<HTMLDivElement>(null);
+  /** v0.47.4：栏宽拖拽期间直写对应栏根节点；React 状态只在抬起时提交一次。 */
+  const sidePaneRef = useRef<HTMLDivElement | null>(null);
+  const listPaneRef = useRef<HTMLDivElement | null>(null);
   const detailMinW = (rowW: number) => Math.max(isCoarse ? 240 : 320, Math.round((rowW - sideW - 600) / 2));
   const listMaxW = (rowW: number) => Math.max(listMinW, rowW - sideW - detailMinW(rowW));
   const [listW, setListW] = useState(() => loadWidth("qv.listWidth", isCoarse ? 320 : 380, listMinW, listMaxW(window.innerWidth)));
@@ -249,7 +252,9 @@ export default function App() {
     return () => ro.disconnect();
   }, [sideW, listW, isCoarse]);
 
-  /** 竖向分隔条拖拽：Pointer 事件同时支持鼠标与 iPad 触控，抬起时落盘。 */
+  /** 竖向分隔条拖拽：Pointer 事件同时支持鼠标与 iPad 触控。
+      v0.47.4：拖动过程用 rAF 直改栏根节点宽度，不再每 move 都 setState 重渲染整页；
+      抬起时才提交 React 状态并落盘，保证后续布局计算仍基于新宽度。 */
   const startColResize = (which: "side" | "list") => (e: React.PointerEvent) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -259,16 +264,25 @@ export default function App() {
         ? [sideMinW, sideMaxW]
         : [listMinW, listMaxW(listRowRef.current?.clientWidth ?? window.innerWidth)];
     const key = which === "side" ? "qv.sideWidth" : "qv.listWidth";
+    const pane = which === "side" ? sidePaneRef.current : listPaneRef.current;
     let lastW = startW;
+    let raf = 0;
+    const paint = () => {
+      raf = 0;
+      if (pane) pane.style.width = `${lastW}px`;
+    };
     const onMove = (ev: PointerEvent) => {
       lastW = Math.min(max, Math.max(min, startW + (ev.clientX - startX)));
-      if (which === "side") setSideW(lastW);
-      else setListW(lastW);
+      if (!raf) raf = requestAnimationFrame(paint);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      if (raf) cancelAnimationFrame(raf);
+      if (pane) pane.style.width = `${lastW}px`;
+      if (which === "side") setSideW(lastW);
+      else setListW(lastW);
       localStorage.setItem(key, String(lastW));
     };
     window.addEventListener("pointermove", onMove);
@@ -797,13 +811,16 @@ export default function App() {
         />
 
         {/* 右栏：内容区 */}
-        {module === "bank" && (
-          <div className="flex-1 flex flex-col min-w-0">
+        {/* v0.47.4：题库管理也常驻 DOM、用 hidden 切换显隐（与导入/组卷一致）。
+            之前条件渲染会在切模块时卸载整棵题库树（章节树 + 列表 + 详情 + KaTeX），
+            切回时重建造成约半秒延迟；常驻后只改 display，状态和滚动位置也得以保留。 */}
+        <div className={`flex-1 flex flex-col min-w-0 min-h-0 ${module === "bank" ? "" : "hidden"}`}>
             {bankToolbar}
             {/* v0.26.2：分栏间距 8px → 3px（缩小约 60%），分割线移除（只留隐形拖拽热区） */}
             <div ref={listRowRef} className="flex-1 flex overflow-hidden gap-0 p-[3px] relative">
               <Sidebar
                 width={sideW}
+                paneRef={sidePaneRef}
                 stats={stats ?? { question_count: 0, inbox_count: 0, exam_count: 0, chapters: [], qtypes: [], sources: [] }}
                 filter={filter}
                 onChange={setFilter}
@@ -817,6 +834,7 @@ export default function App() {
               {colHandle("side", "拖拽调整章节栏宽度")}
               <QuestionList
                 width={listW}
+                paneRef={listPaneRef}
                 items={results}
                 total={resultTotal}
                 selectedId={selectedId}
@@ -873,7 +891,6 @@ export default function App() {
               )}
             </div>
           </div>
-        )}
         {/* v0.27.2：导入/待入库/组卷三个栏目常驻 DOM、用 hidden 切换显隐——
             之前条件渲染会在切模块时卸载组件，导入页填了一半的路径/书名/目录
             切去题库管理再切回来就被清空，现在切来切去都保留，直到开始导入 */}

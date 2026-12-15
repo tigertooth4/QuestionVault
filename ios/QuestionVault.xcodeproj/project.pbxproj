@@ -331,7 +331,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.47.3;
+				MARKETING_VERSION = 0.47.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.questionvault.app.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -367,7 +367,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.47.3;
+				MARKETING_VERSION = 0.47.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.questionvault.app.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

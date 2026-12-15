@@ -3004,7 +3004,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "questionvault"
-version = "0.47.3"
+version = "0.47.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "quizvault-core"
-version = "0.47.3"
+version = "0.47.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3142,7 +3142,7 @@ dependencies = [
 
 [[package]]
 name = "qv-ffi"
-version = "0.47.3"
+version = "0.47.4"
 dependencies = [
  "anyhow",
  "quizvault-core",

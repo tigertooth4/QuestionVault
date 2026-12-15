@@ -59,26 +59,39 @@ export default function ComposeWorkspace({
   /** 左栏内范围树区域高度（px）；筛选区自动占满剩余 */
   const [treeH, setTreeH] = useState(() => Number(localStorage.getItem("qv.composeTreeH")) || 280);
   const leftRef = useRef<HTMLDivElement>(null);
+  /** v0.47.4：拖动期间直写 DOM，rAF 合并连续 pointermove；抬起时才提交 React 状态。 */
+  const treePaneRef = useRef<HTMLDivElement | null>(null);
+  const rightPaneRef = useRef<HTMLDivElement | null>(null);
 
-  /** 竖向分隔条拖拽（左/右栏宽）：与题库管理同一交互——隐形热区，悬停出细蓝线。 */
+  /** 竖向分隔条拖拽（左/右栏宽）：与题库管理同一交互——隐形热区，悬停出细蓝线。
+      v0.47.4：拖动过程只更新对应栏的 DOM 宽度；React 状态与 localStorage 在抬起时一次提交。 */
   const startColResize = (which: "left" | "right") => (e: React.PointerEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = which === "left" ? leftW : rightW;
     const [min, max] = which === "left" ? [180, 440] : [280, 680];
     const key = which === "left" ? "qv.composeLeftW" : "qv.composeRightW";
+    const pane = which === "left" ? leftRef.current : rightPaneRef.current;
     let lastW = startW;
+    let raf = 0;
+    const paint = () => {
+      raf = 0;
+      if (pane) pane.style.width = `${lastW}px`;
+    };
     const onMove = (ev: PointerEvent) => {
       // v0.29.1：右栏锚定右边缘，鼠标左移 = 变宽，方向与左栏相反（之前写反了）
       const delta = which === "left" ? ev.clientX - startX : startX - ev.clientX;
       lastW = Math.min(max, Math.max(min, startW + delta));
-      if (which === "left") setLeftW(lastW);
-      else setRightW(lastW);
+      if (!raf) raf = requestAnimationFrame(paint);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      if (raf) cancelAnimationFrame(raf);
+      if (pane) pane.style.width = `${lastW}px`;
+      if (which === "left") setLeftW(lastW);
+      else setRightW(lastW);
       localStorage.setItem(key, String(lastW));
     };
     window.addEventListener("pointermove", onMove);
@@ -86,22 +99,31 @@ export default function ComposeWorkspace({
     window.addEventListener("pointercancel", onUp);
   };
 
-  /** 横向手柄拖拽（左栏内：范围树高度 vs 筛选区）。 */
+  /** 横向手柄拖拽（左栏内：范围树高度 vs 筛选区）。
+      v0.47.4：拖动期间直改高度，避免左栏整棵 React 树随 pointermove 重渲染。 */
   const startRowResize = (e: React.PointerEvent) => {
     e.preventDefault();
     const startY = e.clientY;
     const startH = treeH;
     let lastH = startH;
+    let raf = 0;
+    const paint = () => {
+      raf = 0;
+      if (treePaneRef.current) treePaneRef.current.style.height = `${lastH}px`;
+    };
     const onMove = (ev: PointerEvent) => {
       const box = leftRef.current?.getBoundingClientRect();
       const maxH = box ? box.height - 140 : 600; // 筛选区最少留 140px
       lastH = Math.min(Math.max(120, maxH), Math.max(120, startH + (ev.clientY - startY)));
-      setTreeH(lastH);
+      if (!raf) raf = requestAnimationFrame(paint);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      if (raf) cancelAnimationFrame(raf);
+      if (treePaneRef.current) treePaneRef.current.style.height = `${lastH}px`;
+      setTreeH(lastH);
       localStorage.setItem("qv.composeTreeH", String(lastH));
     };
     window.addEventListener("pointermove", onMove);
@@ -628,7 +650,7 @@ export default function ComposeWorkspace({
         className="shrink-0 bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden"
       >
         <div className="flex flex-col min-h-0 flex-1">
-          <div className="p-3 pb-0 flex flex-col min-h-0" style={{ height: treeH }}>
+          <div ref={treePaneRef} className="p-3 pb-0 flex flex-col min-h-0" style={{ height: treeH }}>
             <div className="flex items-center mb-1.5 shrink-0">
               <div className="text-[11px] font-medium tracking-wider text-stone-400 flex-1">
                 出题范围{scope.length > 0 ? ` · 已选 ${scope.length} 个目录` : " · 全库"}
@@ -940,6 +962,7 @@ export default function ComposeWorkspace({
 
       {/* ============ 右栏：试卷面板 ============ */}
       <div
+        ref={rightPaneRef}
         style={{ width: rightW }}
         className="shrink-0 bg-white rounded-2xl border border-stone-200/80 shadow-sm flex flex-col overflow-hidden"
       >

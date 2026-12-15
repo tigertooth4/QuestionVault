@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ReactElement } from "react";
+import { memo, useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
 import type { QuestionSummary } from "../lib/api";
 import type { FilterState } from "./Sidebar";
 import { beginDrag, dragClickSuppressed, ensureDragListeners } from "../lib/dndBus";
@@ -118,6 +118,7 @@ export default function QuestionList({
   answerProg,
   onGenerateAnswers,
   width = 380,
+  paneRef,
 }: {
   items: QuestionSummary[];
   /** v0.42.8 真实命中总数（后端 COUNT，不受渲染条数上限影响）；null = 未取回 */
@@ -140,6 +141,8 @@ export default function QuestionList({
   onGenerateAnswers: () => void;
   /** 栏宽（px，由父级拖拽分隔条控制） */
   width?: number;
+  /** v0.47.4：父级拖拽期间直改根节点宽度，避免每次 pointermove 都触发 React 重渲染 */
+  paneRef?: RefObject<HTMLDivElement | null>;
 }) {
   const [visible, setVisible] = useState(PAGE);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -196,7 +199,7 @@ export default function QuestionList({
   };
 
   return (
-    <div className="overflow-y-auto h-full bg-white rounded-2xl border border-stone-200/80 shadow-sm" style={{ width, minWidth: 200 }}>
+    <div ref={paneRef} className="overflow-y-auto h-full bg-white rounded-2xl border border-stone-200/80 shadow-sm" style={{ width, minWidth: 200 }}>
       {/* 栏头：全文检索 + 排序（吸顶，滚动不丢） */}
       <div className="sticky top-0 z-10 bg-stone-50/80 backdrop-blur border-b border-stone-200/80 p-2 space-y-1.5">
         <input
