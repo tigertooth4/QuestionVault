@@ -5,7 +5,45 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.48.0
+## 当前版本：v0.48.6
+
+### v0.48.6（2026-12-16）iPhone 版层级内搜索 + 助手改底部抽屉
+- **各级题目列表内置搜索框**：全部题目/任意章节列表页下拉到头出现搜索框（`.searchable`），回车即搜**本层级**——筛选语义与列表完全一致（章节前缀命中全部下级）；清空搜索框自动恢复完整列表；无命中时提示「没有命中『关键词』的题目」
+- **底部工具栏改版**：取消「搜索」标签页（搜索入口已并入各级列表）；「助手」标签改为**向上弹出的对话抽屉**——点按钮弹 `.sheet`（medium 停靠高度、可上拉 large），内容与写操作审批流程与原助手页完全一致（复用 AssistantView，会话用全局单例不因关抽屉丢失），抽屉导航栏加「完成」关闭
+- 实现要点：TabView selection 监听——助手占位标签（Color.clear）选中即弹抽屉并把选择态回退到上次标签；抽屉高度 `presentationDetents([.medium, .large])`（iOS 16+）；SearchView 文件保留备用不再进 Tab
+- 验证：Swift 静态评审（searchable/Tab selection 回退/presentationDetents 均为 iOS 16 可用 API）；编译首验在用户 Mac
+
+### v0.48.5（2026-12-16）iPhone 版章节树排序切换 + 卡片右下角试题代码泡泡
+- **章节列表排序切换**：题库页工具栏新增排序菜单，可在「按名称 / 按题目数」之间切换（默认按名称，与原行为一致，章节目录树本就按 qvCompareName 排序）；按题目数为降序，并列回落名称序。纯展示层排序，`QVChapterTree.build` 增加 sort 参数（name/count），`VaultStore` 缓存 stats 后切换排序即时重排无需重扫库
+- **题目卡片右下角试题代码泡泡**：每卡底部行右侧新增唯一区分代码（`q_20261201_0083` 式数字字符串）的浅色泡泡——11px 等宽字体、浅灰底 `rgba(120,113,108,.13)`、圆角 999px、超长省略；有来源行时与来源同排右对齐，无来源时独占一行靠右（`margin-left:auto` 兜底）；深色模式自动适配
+- 验证：Chromium 端到端双卡片（有来源/无来源）截图——泡泡均落右下角；Swift 编译检查
+
+### v0.48.4（2026-12-16）iPhone 版题目卡片化 + 行内公式回流
+- **题目卡片**（列表页）：整页 12px 留白（原先内容贴边），卡片白底/圆角/阴影（深色模式自动切 #1c1c1e 底），卡片间距 12px
+- **卡片顶行**：编号泡泡（列表序号）+ 题型标签 + **难度星级**（★★★☆☆，0–5 钳制，未评不显示）
+- **卡片底部来源行**：来源大类 + 细分合并显示（如 「习题集：数学分析习题集（第三版）」），无来源不显示
+- **行内公式修复**：原渲染管线把每个文本段单独 `marked.parse`，每段被包成独立 `<p>`，行内 `$...$` 掉在两个段落之间被顶成**独占一行**（"设 $f$ 是在区间…"的故障样例）——改为占位符方案：整篇一次解析，公式 HTML 先存数组、markdown 里留纯文本占位符（无 markdown 特殊字符，marked 不改写），解析完原位换回；`$$` 行间公式仍独立成行居中；兜底抢救的 `$...$` 走同一占位路径（详情页/待入库预览同管线受益）
+- 验证：渲染器 18/18；Chromium 端到端——用户截图的原句行内回流正确、$$ 仍块级居中、卡片/星级/来源行齐全
+
+### v0.48.3（2026-12-16）iPhone 版白屏根因修复：自定义 scheme 的 URL host 陷阱
+- **所有题目列表页（全部题目/任意章节/搜索）标题+白屏的根因**：内嵌 HTML 用 `qvres://math/marked.min.js` 引用包内资源，但自定义 scheme 的 URL 解析把**首段 `math` 当成 host**、`url.path` 只剩 `/marked.min.js`——scheme handler 按 path 取文件必然 404，脚本以空响应"加载成功"，`QV` 未定义，行渲染循环首行即抛、整页空白。题目/待入库图片的 `qvimg://`、`qvinbox://` 同病（详情页与预览的图从来就没加载出来过）
+- **修复**：模板与 qv-renderer.js 统一改三段式 `qvres:///math/...`（空 host，全路径落 path）；handler 同时兼容旧两段式（host 非空时拼回首段），历史内容双保险
+- 验证：URL 解析仿真 7 种形态全部命中正确文件；渲染器测试 18/18（图片重写断言同步更新为三段式）；Chromium 端到端渲染 + 故障注入通过；确认 katex/math 目录引用在 Resources phase（文件确实在包内，纯解析问题）
+
+### v0.48.2（2026-12-16）iPhone 版列表页加固：单行渲染降级 + 分批首屏 + JS 错误浮层
+- **章节子目录列表空白加固**（真机复现：1000+ 题「全部题目」可渲染，但「§1 …」子目录页整页空白）：宿主侧已验证 core/FFI 章节前缀匹配对含「§/空格」章节名返回正确（新增 `qv-ffi/tests/chapter_search.rs`：子目录 4 题/父章节 7 题全命中），Swift 过滤链路无误——剩余风险收敛为**数据相关的 JS 渲染异常拖垮整页**，本版三重加固：
+  - 每行 `QV.renderBody` 包 try/catch，单行异常降级为原始文本显示，不再中断整页循环
+  - `window.onerror` 红色浮层直绘页面顶部，真机截图即可拿到错误信息
+  - 页脚显示「共 N 题」确认行数，空白/截断一眼可辨
+- **1000+ 题列表首屏提速**：行渲染改 50 行/批 setTimeout 让出主线程，首屏即刻可滚动（原先整页同步渲染卡白屏约 10 秒）
+- 验证：核心→FFI 章节过滤测试全绿；4 行样例在 Chromium 无头渲染截图正常（KaTeX 公式、meta 徽章齐全）
+
+### v0.48.1（2026-12-15）iPhone 版启动闪退修复：章节树构建 assert + 列表数学渲染
+- **修复启动闪退**（真机 Debug 构建 100% 复现，崩溃日志 `EXC_BREAKPOINT` 于 `QVChapterTree.merge`）：原实现顶层 `insert` 把待插入链 merge 进合成根节点时 id 必然不等，`assert(a.id == b.id)` 在 Debug 下直接触发 Swift runtime trap；库里有任何章节即崩
+- 顺带修复同一函数 Release 语义的两个隐藏 bug（Python 复刻桌面 chapterTree.ts 语义验证）：顶层 merge 丢失链首节点自身（叶子章节不进树）、子孙计数错位——重写为逐层 find-or-create（每层 `count += exactCount`），与桌面端 buildChapterTree 完全一致
+- **修复点开题目卡死/闪退**（控制台 `NSInvalidArgumentException ... Invalid top-level type in JSON write`）：`QvHTML.json(_:)` 用 `JSONSerialization.data(withJSONObject:)` 写**顶层 String**，Foundation 直接 raise ObjC 异常（Swift `try?` 接不住）——改用 `JSONEncoder.encode(String)`（详情页/待入库预览同路径受益）
+- **题库列表与搜索结果改为行内渲染数学**（对齐桌面端）：整页单个 webview（`QvHTML.questionListHTML`，行内 KaTeX），行内图片移除不加载，点行经 JS 消息桥（`window.webkit.messageHandlers.qvnav`）进详情；`MathWebView` 增加 `scrollEnabled`/`onNavigate` 列表模式
+- 验证：崩溃栈与日志逐帧吻合；修正算法对"叶子+父级混合/多级路径/空白段"用例输出与桌面端一致；JS 渲染管线 18/18 不变；纯 Swift 改动，qv-ffi 未动
 
 ### v0.48.0（2026-12-15）iPhone 版大功能补齐：同步三方向 / 题库助手 / 智能组卷 / 导入 lite
 > 以 GitHub 最新版（v0.47.4）为基线；qv-ffi 新增 22 个导出，Swift 侧新增 6 个文件（2 store + 4 视图），全部功能复用 quizvault-core，与桌面端同一引擎。

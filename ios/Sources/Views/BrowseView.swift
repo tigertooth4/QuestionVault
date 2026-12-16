@@ -43,6 +43,21 @@ struct BrowseView: View {
             }
         }
         .navigationTitle(vaultStore.vaultName.isEmpty ? "题库" : vaultStore.vaultName)
+        .toolbar {
+            // v0.48.5：章节树排序切换（名称 / 题目数）
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button(vaultStore.chapterSortByCount ? "按名称" : "✓ 按名称") {
+                        vaultStore.setChapterSort(byCount: false)
+                    }
+                    Button(vaultStore.chapterSortByCount ? "✓ 按题目数" : "按题目数") {
+                        vaultStore.setChapterSort(byCount: true)
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                }
+            }
+        }
         .refreshable {
             vaultStore.rescan()
         }

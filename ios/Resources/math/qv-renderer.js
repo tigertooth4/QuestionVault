@@ -214,7 +214,9 @@
   function escapeHtml(s) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  function rescueDollarToHtml(text) {
+  // v0.48.4：抢救出的公式经 pushMath 占位符嵌回原文（保持行内位置），
+  // 不再在段内单独 marked.parse（那个会把行内公式顶成独占一行）。
+  function rescueDollarToTokens(text, pushMath) {
     var re = /\$([^$\n]+?)\$/g;
     var out = "";
     var last = 0;
@@ -223,14 +225,14 @@
     while ((m = re.exec(text)) !== null) {
       var inner = m[1];
       if (!/\\[a-zA-Z]/.test(inner)) continue; // 无 LaTeX 命令：疑似金额，跳过
-      if (m.index > last) out += marked.parse(text.slice(last, m.index));
+      out += text.slice(last, m.index);
       var disp = DISPLAY_ONLY_ENV_RE.test(inner);
-      out += renderMathOrRaw(normalizeMathValue(inner), disp);
+      out += pushMath(renderMathOrRaw(normalizeMathValue(inner), disp), disp);
       last = m.index + m[0].length;
       found = true;
     }
     if (!found) return null;
-    if (last < text.length) out += marked.parse(text.slice(last));
+    out += text.slice(last);
     return out;
   }
 
@@ -305,15 +307,17 @@
     }
   }
 
-  // ---------- 图片地址重写 → <scheme>://（Swift 侧 WKURLSchemeHandler 服务；
-  //            scheme 由调用方传入：题目图片 qvimg，待入库图片 qvvinbox 之 qvinbox）----------
+  // ---------- 图片地址重写 → <scheme>:///（Swift 侧 WKURLSchemeHandler 服务；
+  //            scheme 由调用方传入：题目图片 qvimg，待入库图片 qvvinbox 之 qvinbox）
+  // 三段式 //' 的原因：自定义 scheme 下 qvimg://dir/x.png 的 dir 会被 URL 解析当 host、
+  // path 只剩 /x.png，handler 按 path 取文件必然 404（v0.48.3 修复）。----------
   function rewriteImages(html, imageDir, scheme) {
     var proto = scheme || "qvimg";
     return html.replace(/<img([^>]+?)src="([^"]+)"/g, function (m, pre, src) {
       if (/^(qvimg:|qvinbox:|qvres:|https?:|data:)/i.test(src)) return m;
       var clean = src.split(/[?#]/)[0];
       if (!imageDir) return m;
-      return "<img" + pre + 'src="' + proto + "://" + imageDir + "/" + encodeURI(clean) + '"';
+      return "<img" + pre + 'src="' + proto + ":///" + imageDir + "/" + encodeURI(clean) + '"';
     });
   }
 
@@ -333,15 +337,30 @@
     renderBody: function (markdown, imageDir, scheme) {
       var md = normalizeTex(markdown || "");
       var segs = splitSegments(md);
-      var html = "";
+      // v0.48.4 占位符方案：整篇只调一次 marked.parse。旧做法是每个 text 段单独
+      // marked.parse——每段被包成独立 <p>，行内公式掉在两块 <p> 之间被顶成
+      // 独占一行。现在公式渲染成 HTML 先存数组，markdown 里只留纯文本占位符
+      // （无任何 markdown 特殊字符，marked 不会改写），解析完再原位换回。
+      var maths = [];
+      function pushMath(html, display) {
+        var tok = "qxvvzzmath" + maths.length + "zzvvxq";
+        maths.push(html);
+        return display ? "\n\n" + tok + "\n\n" : tok;
+      }
+      var parts = [];
       for (var i = 0; i < segs.length; i++) {
         var seg = segs[i];
         if (seg.type === "math") {
-          html += renderMathOrRaw(normalizeMathValue(seg.value), seg.display);
+          parts.push(pushMath(renderMathOrRaw(normalizeMathValue(seg.value), seg.display), seg.display));
         } else {
-          var rescued = rescueDollarToHtml(seg.value);
-          html += rescued !== null ? rescued : marked.parse(seg.value);
+          // 兜底抢救出的 $...$ 同样走占位符，保持行内位置
+          var rescued = rescueDollarToTokens(seg.value, pushMath);
+          parts.push(rescued !== null ? rescued : seg.value);
         }
+      }
+      var html = marked.parse(parts.join(""));
+      for (var j = 0; j < maths.length; j++) {
+        html = html.split("qxvvzzmath" + j + "zzvvxq").join(maths[j]);
       }
       html = rewriteImages(html, imageDir || "", scheme);
       return sanitize(html);

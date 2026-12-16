@@ -53,7 +53,7 @@ check("price untouched", h.includes("$5到$10") && !h.includes("katex"));
 
 // 8. 图片重写
 h = QV.renderBody("![图](img1.png)\n\n文字", "%E7%AC%AC%E4%B8%80%E7%AB%A0/q_1");
-check("image rewrite", h.includes('src="qvimg://%E7%AC%AC%E4%B8%80%E7%AB%A0/q_1/img1.png"'), h.match(/<img[^>]*>/)?.[0]);
+check("image rewrite", h.includes('src="qvimg:///%E7%AC%AC%E4%B8%80%E7%AB%A0/q_1/img1.png"'), h.match(/<img[^>]*>/)?.[0]);
 
 // 9. GFM 表格
 h = QV.renderBody("| a | b |\n|---|---|\n| 1 | 2 |", "");

@@ -10,6 +10,8 @@ final class VaultStore: ObservableObject {
     @Published var vaultPath = ""
     @Published var stats: VaultStats?
     @Published var chapterTree: [ChapterNode] = []
+    /// 章节树排序方式（false = 按名称，true = 按题目数；v0.48.5 起 BrowseView 工具栏可切换）
+    @Published var chapterSortByCount = false
     @Published var errorMessage: String?
     @Published var vaults: [VaultEntry] = []
 
@@ -145,7 +147,15 @@ final class VaultStore: ObservableObject {
 
     private func applyStats(_ s: VaultStats) {
         stats = s
-        chapterTree = QVChapterTree.build(s)
+        chapterTree = QVChapterTree.build(s, sort: chapterSortByCount ? .count : .name)
+    }
+
+    /// 切换章节树排序方式（名称/数量），立即用现有统计重建树。
+    func setChapterSort(byCount: Bool) {
+        chapterSortByCount = byCount
+        if let s = stats {
+            chapterTree = QVChapterTree.build(s, sort: byCount ? .count : .name)
+        }
     }
 }
 

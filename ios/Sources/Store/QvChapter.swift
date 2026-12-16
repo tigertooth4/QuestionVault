@@ -5,67 +5,65 @@ struct ChapterNode: Identifiable {
     /// 完整路径（= 筛选值），根节点为 ""
     let id: String
     let name: String
-    /// 含全部子孙的题目数
-    let count: Int
+    /// 含全部子孙的题目数（建树时逐层累加，故为 var）
+    var count: Int
     var children: [ChapterNode]?
 }
 
 enum QVChapterTree {
 
+    /// 章节树排序方式（v0.48.5：BrowseView 工具栏可切换）
+    enum ChapterSort {
+        case name   // 名称：数值前缀优先，其余拼音（桌面端 compareName 语义）
+        case count  // 数量：含子孙题目数降序，同数按名称
+    }
+
     /// 从 VaultStats.chapters（"一级/二级" 扁平路径 + 各自精确计数）建树，
-    /// count 累加为含子孙的总数，层内按 compareName 排序。
-    static func build(_ stats: VaultStats) -> [ChapterNode] {
-        var root = ChapterNode(id: "", name: "", count: 0, children: [])
+    /// 每层 count 累加为含子孙的总数，层内按指定方式排序。
+    /// 语义与桌面端 chapterTree.ts buildChapterTree 一致：逐层 find-or-create。
+    static func build(_ stats: VaultStats, sort: ChapterSort = .name) -> [ChapterNode] {
+        var roots: [ChapterNode] = []
         for c in stats.chapters where !c.chapter.isEmpty {
-            insert(&root, path: c.chapter, exactCount: c.count)
+            let parts = c.chapter
+                .split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            insert(parts, into: &roots, id: "", exactCount: c.count)
         }
-        sortRec(&root)
+        var root = ChapterNode(id: "", name: "", count: 0, children: roots)
+        sortRec(&root, sort: sort)
         return root.children ?? []
     }
 
-    private static func insert(_ root: inout ChapterNode, path: String, exactCount: Int) {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    /// 在兄弟列表 list 中按路径逐层 find-or-create，每层 count += exactCount
+    /// （祖先自然含全部子孙数——与桌面端 node.count += count 逐层累加一致）。
+    private static func insert(_ parts: [String], into list: inout [ChapterNode], id: String, exactCount: Int) {
         guard !parts.isEmpty else { return }
-        var node = root
-        var built = buildChain(id: "", parts: parts, exactCount: exactCount)
-        merge(&node, with: &built)
-        root = node
-    }
-
-    /// 递归构造/合并一层：路径上每一层都带本题数——与桌面端
-    /// buildChapterTree「node.count += count」一致，祖先含全部子孙数。
-    private static func buildChain(id: String, parts: [String], exactCount: Int) -> ChapterNode {
         let name = parts[0]
         let full = id.isEmpty ? name : "\(id)/\(name)"
-        if parts.count == 1 {
-            return ChapterNode(id: full, name: name, count: exactCount, children: nil)
+        var idx = list.firstIndex(where: { $0.id == full }) ?? -1
+        if idx < 0 {
+            list.append(ChapterNode(id: full, name: name, count: 0, children: nil))
+            idx = list.count - 1
         }
-        let child = buildChain(id: full, parts: Array(parts.dropFirst()), exactCount: exactCount)
-        return ChapterNode(id: full, name: name, count: exactCount, children: [child])
-    }
-
-    private static func merge(_ a: inout ChapterNode, with b: inout ChapterNode) {
-        assert(a.id == b.id)
-        a = ChapterNode(id: a.id, name: a.name, count: a.count + b.count, children: mergeChildren(a.children, b.children))
-    }
-
-    private static func mergeChildren(_ x: [ChapterNode]?, _ y: [ChapterNode]?) -> [ChapterNode]? {
-        var list = x ?? []
-        for var child in y ?? [] {
-            if let idx = list.firstIndex(where: { $0.id == child.id }) {
-                merge(&list[idx], with: &child)
-            } else {
-                list.append(child)
-            }
+        list[idx].count += exactCount
+        if parts.count > 1 {
+            var children = list[idx].children ?? []
+            insert(Array(parts.dropFirst()), into: &children, id: full, exactCount: exactCount)
+            list[idx].children = children
         }
-        return list.isEmpty ? nil : list
     }
 
-    private static func sortRec(_ node: inout ChapterNode) {
+    private static func sortRec(_ node: inout ChapterNode, sort: ChapterSort) {
         guard var children = node.children else { return }
-        children.sort { qvCompareName($0.name, $1.name) }
+        switch sort {
+        case .name:
+            children.sort { qvCompareName($0.name, $1.name) }
+        case .count:
+            children.sort { $0.count != $1.count ? $0.count > $1.count : qvCompareName($0.name, $1.name) }
+        }
         for i in children.indices {
-            sortRec(&children[i])
+            sortRec(&children[i], sort: sort)
         }
         node.children = children
     }
