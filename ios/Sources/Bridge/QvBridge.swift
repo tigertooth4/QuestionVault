@@ -52,6 +52,11 @@ enum QvBridge {
         try decode([String].self, from: qvSyncRemoteVaults())
     }
 
+    /// 按 id 列表取题目摘要（保持顺序），已存试卷详情用。
+    static func questionsByIds(_ ids: [String]) throws -> [QuestionSummary] {
+        try decode([QuestionSummary].self, from: qvQuestionsByIds(idsJson: try encodeString(ids)))
+    }
+
     /// 设置远端题库名覆盖（空串 = 跟随本地目录名）。
     static func setSyncVaultOverride(_ name: String) {
         qvSetSyncVaultOverride(name: name)

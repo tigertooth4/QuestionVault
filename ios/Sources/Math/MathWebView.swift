@@ -106,6 +106,8 @@ struct MathWebView: UIViewRepresentable {
     var scrollEnabled = false
     /// 题目列表页：接收 JS 侧 qvnav 消息（点击行 → 题目 id）。
     var onNavigate: ((String) -> Void)? = nil
+    /// 卡片行内动作按钮（如组卷「换一题」）：接收 qvact 消息（题目 id）。
+    var onAction: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -117,6 +119,7 @@ struct MathWebView: UIViewRepresentable {
         config.setURLSchemeHandler(QvSchemeHandler.shared, forURLScheme: "qvimg")
         config.setURLSchemeHandler(QvSchemeHandler.shared, forURLScheme: "qvinbox")
         config.userContentController.add(context.coordinator, name: "qvnav")
+        config.userContentController.add(context.coordinator, name: "qvact")
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.isOpaque = false
         wv.backgroundColor = .clear
@@ -157,8 +160,12 @@ struct MathWebView: UIViewRepresentable {
             _ userContentController: WKUserContentController,
             didReceive message: WKScriptMessage
         ) {
-            guard message.name == "qvnav", let qid = message.body as? String else { return }
-            DispatchQueue.main.async { self.parent.onNavigate?(qid) }
+            guard let qid = message.body as? String else { return }
+            if message.name == "qvact" {
+                DispatchQueue.main.async { self.parent.onAction?(qid) }
+            } else if message.name == "qvnav" {
+                DispatchQueue.main.async { self.parent.onNavigate?(qid) }
+            }
         }
 
         override func observeValue(
@@ -233,7 +240,7 @@ enum QvHTML {
 
     /// 题目列表页 HTML：整页一个 webview，每行渲染数学（与桌面端列表一致）。
     /// 行内图片直接移除（几百行不加载图）；点击行 postMessage 题目 id 给 Swift。
-    static func questionListHTML(_ questions: [QuestionSummary]) -> String {
+    static func questionListHTML(_ questions: [QuestionSummary], rowAction: String? = nil) -> String {
         struct Row: Encodable {
             let num: Int      // 列表序号（编号泡泡）
             let id: String
@@ -242,6 +249,7 @@ enum QvHTML {
             let qtype: String?
             let stars: Int?   // 难度 1...5（null = 未评）
             let book: String? // 来源：大类 + 细分（如 「习题集：数学分析习题集」）
+            let action: String? // 行内动作按钮文案（组卷「换一题」；nil = 无）
         }
         let rows: [Row] = questions.enumerated().map { idx, q in
             let book: String? = {
@@ -257,7 +265,8 @@ enum QvHTML {
                 body: String(q.body.prefix(1000)),
                 qtype: (q.qtype?.isEmpty == false) ? q.qtype : nil,
                 stars: q.difficulty,
-                book: book
+                book: book,
+                action: rowAction
             )
         }
         let rowsJson = (try? JSONEncoder().encode(rows))
@@ -298,6 +307,13 @@ enum QvHTML {
           padding: 2px 8px; border-radius: 999px;
         }
         #list .q-stars { margin-left: auto; color: #ff9500; font-size: 13px; letter-spacing: 1px; }
+        /* 行内动作按钮（组卷「换一题」）：顶行最右，胶囊样式与题型标签同族 */
+        #list .q-act {
+          margin-left: 8px; border: none; cursor: pointer;
+          font-size: 12px; color: #0a84fe; background: rgba(10,132,254,.12);
+          padding: 3px 10px; border-radius: 999px;
+        }
+        #list .q-act:active { background: rgba(10,132,254,.25); }
         /* 底部行：来源居左，试题代码泡泡居右（浅色，v0.48.5） */
         #list .q-bot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
         #list .q-book { flex: 1; min-width: 0; font-size: 12px; color: #8a8a8e; }
@@ -359,6 +375,13 @@ enum QvHTML {
               st.textContent = stars(r.stars);
               top.appendChild(st);
             }
+            if (r.action) {
+              var act = document.createElement('button');
+              act.className = 'q-act';
+              act.type = 'button';
+              act.textContent = r.action;
+              top.appendChild(act);
+            }
             div.appendChild(top);
             // 正文（行内公式保持在段落内）
             var md = document.createElement('div');
@@ -405,6 +428,14 @@ enum QvHTML {
           }
           pump();
           document.addEventListener('click', function (e) {
+            var act = e.target && e.target.closest ? e.target.closest('.q-act') : null;
+            if (act) {
+              e.preventDefault();
+              e.stopPropagation();
+              var ar = act.closest('.q-row');
+              if (ar) window.webkit.messageHandlers.qvact.postMessage(ar.dataset.qid);
+              return;
+            }
             var row = e.target && e.target.closest ? e.target.closest('.q-row') : null;
             if (row) {
               e.preventDefault();

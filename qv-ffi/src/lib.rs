@@ -980,6 +980,20 @@ pub fn qv_exam_create(name: String, question_ids_json: String) -> Result<String,
     .and_then(|s| to_json(&s))
 }
 
+/// 按 id 列表取题目摘要（保持传入顺序），供已存试卷详情渲染卡片。
+#[uniffi::export]
+pub fn qv_questions_by_ids(ids_json: String) -> Result<String, QvError> {
+    let ids: Vec<String> = serde_json::from_str(&ids_json).map_err(|e| msg_err(format!("ids 解析失败：{e}")))?;
+    with_vault(|_, db| {
+        let rows = db.summaries_by_ids(&ids)?;
+        let map: std::collections::HashMap<String, quizvault_core::model::QuestionSummary> =
+            rows.into_iter().map(|q| (q.id.clone(), q)).collect();
+        let ordered: Vec<_> = ids.iter().filter_map(|id| map.get(id).cloned()).collect();
+        Ok(ordered)
+    })
+    .and_then(|v| to_json(&v))
+}
+
 /// 删除试卷。对应桌面端 delete_exam。
 #[uniffi::export]
 pub fn qv_exam_delete(id: String) -> Result<(), QvError> {

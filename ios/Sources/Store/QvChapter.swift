@@ -14,7 +14,7 @@ enum QVChapterTree {
 
     /// 章节树排序方式（v0.48.5：BrowseView 工具栏可切换）
     enum ChapterSort {
-        case name   // 名称：数值前缀优先，其余拼音（桌面端 compareName 语义）
+        case name   // 名称：中文序数/数字前缀优先，其余 Unicode 序（非拼音）
         case count  // 数量：含子孙题目数降序，同数按名称
     }
 
@@ -71,11 +71,18 @@ enum QVChapterTree {
     // MARK: - 排序（chapterTree.ts leadingNumber/compareName 平移）
 
     /// 名称开头的"数值"：阿拉伯数字或中文数字（一~亿，支持 十/百/千 组合）。
+    /// v0.48.7：先剥掉 §/第 等序数标记再解析——「§5 …」 previously 解析不出数值
+    /// 而落到拼音排序，导致章节顺序错乱。
     static func qvLeadingNumber(_ s: String) -> Int? {
-        let trimmed = s
-        if let digits = trimmed.range(of: #"^(?:第)?\d+"#, options: .regularExpression) {
+        var trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let first = trimmed.first, first == "§" || first == "第" || first == "章" || first == "节" {
+            trimmed = String(trimmed.dropFirst())
+        }
+        // 注意：ICU 的 \d 会匹配中文数字（「一」也算），必须用 [0-9] 限定阿拉伯数字，
+        // 否则中文序数在这里提前返回 nil（v0.48.7 实锤 bug）。
+        if let digits = trimmed.range(of: #"^(?:第)?[0-9]+"#, options: .regularExpression) {
             let n = trimmed[digits].replacingOccurrences(of: "第", with: "")
-            return Int(n)
+            if let v = Int(n) { return v }
         }
         let zh: [Character: Int] = ["零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
         var rest = trimmed.hasPrefix("第") ? String(trimmed.dropFirst()) : trimmed
@@ -107,14 +114,17 @@ enum QVChapterTree {
         return saw ? total + section : nil
     }
 
-    /// 名称比较：都有数值前缀先比数值，其余按中文拼音。
+    /// 名称比较：都有数值前缀先比数值（中文序数/阿拉伯数字）；
+    /// 无数值时按 Unicode 码位序（部首笔画序），不用拼音首字母（v0.48.7）。
     static func qvCompareName(_ a: String, _ b: String) -> Bool {
         let na = qvLeadingNumber(a)
         let nb = qvLeadingNumber(b)
         if let na, let nb, na != nb {
             return na < nb
         }
-        let r = a.compare(b, options: [], range: nil, locale: Locale(identifier: "zh-Hans-CN"))
-        return r == .orderedAscending
+        if (na == nil) != (nb == nil) {
+            return na != nil   // 有序数的排前面
+        }
+        return a < b
     }
 }

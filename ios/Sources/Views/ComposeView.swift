@@ -26,6 +26,10 @@ struct ComposeView: View {
     @State private var showSave = false
     @State private var examName = ""
     @State private var exams: [ExamSpec] = []
+    // 结果卡片 webview（列表模式不自适应高度，需显式撑满）
+    @State private var webHeight: CGFloat = 600
+    @State private var selectedId: String?
+    @State private var showDetail = false
 
     enum Mode: String, CaseIterable { case compose = "组卷", exams = "已存试卷" }
 
@@ -63,87 +67,98 @@ struct ComposeView: View {
     // MARK: 组卷面板
 
     private var composePane: some View {
-        List {
-            Section {
-                NavigationLink {
-                    ChapterPickView(selected: $selectedChapters)
-                        .environmentObject(vaultStore)
-                } label: {
-                    HStack {
-                        Text("章节范围")
-                        Spacer()
-                        Text(selectedChapters.isEmpty ? "全库" : "已选 \(selectedChapters.count) 章")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Picker("题型", selection: $qtype) {
-                    Text("不限").tag(nil as String?)
-                    ForEach(vaultStore.stats?.qtypes ?? [], id: \.self) { Text($0).tag($0 as String?) }
-                }
-                Picker("难度", selection: $difficulty) {
-                    Text("不限").tag(nil as Int?)
-                    ForEach(1...5, id: \.self) { Text("\($0)").tag($0 as Int?) }
-                }
-                Stepper("抽 \(count) 题", value: $count, in: 1...100)
-                Toggle("排除已用过的题", isOn: $excludeUsed)
-                Button("开始抽题") { draw() }
-                    .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity, alignment: .center)
-            } header: {
-                Text("范围")
-            } footer: {
-                Text("在圈定范围内随机抽取；相同种子可复现同一套卷")
-            }
-
-            if !warnings.isEmpty {
+        VStack(spacing: 0) {
+            List {
                 Section {
-                    ForEach(warnings, id: \.self) { Text($0).font(.footnote) }
-                }
-            }
-
-            if !picked.isEmpty {
-                Section {
-                    ForEach(Array(picked.enumerated()), id: \.element.id) { idx, q in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("\(idx + 1).")
-                                    .foregroundStyle(.secondary)
-                                if let t = q.summary.qtype { Tag(text: t, tint: .blue) }
-                                if let s = q.score { Text("\(String(format: "%g", s)) 分").font(.footnote).foregroundStyle(.secondary) }
-                                Spacer()
-                                Button("换一题") { redraw(q, at: idx) }
-                                    .font(.footnote)
-                            }
-                            Text(q.summary.snippet)
-                                .font(.callout)
-                                .lineLimit(3)
+                    NavigationLink {
+                        ChapterPickView(selected: $selectedChapters)
+                            .environmentObject(vaultStore)
+                    } label: {
+                        HStack {
+                            Text("章节范围")
+                            Spacer()
+                            Text(selectedChapters.isEmpty ? "全库" : "已选 \(selectedChapters.count) 章")
+                                .foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 2)
                     }
-                    HStack {
-                        Text("共 \(picked.count) 题 · 总分 \(String(format: "%g", totalScore))")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("保存试卷") {
-                            examName = "试卷 \(Date().formatted(date: .abbreviated, time: .omitted))"
-                            showSave = true
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(picked.isEmpty)
+                    Picker("题型", selection: $qtype) {
+                        Text("不限").tag(nil as String?)
+                        ForEach(vaultStore.stats?.qtypes ?? [], id: \.self) { Text($0).tag($0 as String?) }
                     }
+                    Picker("难度", selection: $difficulty) {
+                        Text("不限").tag(nil as Int?)
+                        ForEach(1...5, id: \.self) { Text("\($0)").tag($0 as Int?) }
+                    }
+                    Stepper("抽 \(count) 题", value: $count, in: 1...100)
+                    Toggle("排除已用过的题", isOn: $excludeUsed)
+                    Button("开始抽题") { draw() }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 } header: {
-                    Text("已抽题目")
+                    Text("范围")
+                } footer: {
+                    Text("在圈定范围内随机抽取；相同种子可复现同一套卷")
+                }
+
+                if !warnings.isEmpty {
+                    Section {
+                        ForEach(warnings, id: \.self) { Text($0).font(.footnote) }
+                    }
+                }
+
+                if !picked.isEmpty {
+                    Section {
+                        HStack {
+                            Text("共 \(picked.count) 题 · 总分 \(String(format: "%g", totalScore))")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("保存试卷") {
+                                examName = "试卷 \(Date().formatted(date: .abbreviated, time: .omitted))"
+                                showSave = true
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    } header: {
+                        Text("已抽题目")
+                    } footer: {
+                        Text("卡片与题库列表同款（含公式渲染）；点卡片看详情，点「换一题」替换该题")
+                    }
+                }
+
+                if let banner {
+                    Section {
+                        Text(banner).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
+            .listStyle(.insetGrouped)
+            .frame(maxHeight: picked.isEmpty ? .infinity : 320)
 
-            if let banner {
-                Section {
-                    Text(banner).font(.footnote).foregroundStyle(.secondary)
-                }
+            // 抽题结果：复用题库列表的卡片渲染管线（整页 webview + KaTeX），仅多「换一题」按钮
+            if !picked.isEmpty {
+                MathWebView(
+                    html: QvHTML.questionListHTML(picked.map { $0.summary }, rowAction: "换一题"),
+                    height: $webHeight,
+                    scrollEnabled: true,
+                    onNavigate: { qid in
+                        selectedId = qid
+                        showDetail = true
+                    },
+                    onAction: { qid in
+                        if let idx = picked.firstIndex(where: { $0.id == qid }) {
+                            redraw(picked[idx], at: idx)
+                        }
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .listStyle(.insetGrouped)
+        .navigationDestination(isPresented: $showDetail) {
+            if let selectedId {
+                QuestionDetailView(questionId: selectedId)
+            }
+        }
     }
 
     // MARK: 已存试卷
@@ -155,13 +170,17 @@ struct ComposeView: View {
             } else {
                 List {
                     ForEach(exams) { e in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(e.name).font(.headline)
-                            Text("\(e.questionIds.count) 题 · \(e.created)")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                        NavigationLink {
+                            ExamDetailView(exam: e)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(e.name).font(.headline)
+                                Text("\(e.questionIds.count) 题 · \(e.created)")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
                     }
                     .onDelete(perform: deleteExams)
                 }
@@ -336,6 +355,73 @@ private struct ChapterRow: View {
             } else {
                 selected.insert(node.id)
             }
+        }
+    }
+}
+
+/// 已存试卷详情（v0.48.7）：按保存时的题目顺序渲染同款卡片（含公式），点卡片进详情。
+private struct ExamDetailView: View {
+    let exam: ExamSpec
+
+    @State private var questions: [QuestionSummary] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var webHeight: CGFloat = 600
+    @State private var selectedId: String?
+    @State private var showDetail = false
+
+    var body: some View {
+        Group {
+            if let error {
+                ContentUnavailableLabel(text: error)
+            } else if loading && questions.isEmpty {
+                ProgressView("加载中…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if questions.isEmpty {
+                ContentUnavailableLabel(text: "试卷里没有可显示的题目（可能已被删除）")
+            } else {
+                MathWebView(
+                    html: QvHTML.questionListHTML(questions),
+                    height: $webHeight,
+                    scrollEnabled: true,
+                    onNavigate: { qid in
+                        selectedId = qid
+                        showDetail = true
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .navigationTitle(exam.name)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Text("\(questions.count) 题 · \(String(format: "%g", totalScore)) 分")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationDestination(isPresented: $showDetail) {
+            if let selectedId {
+                QuestionDetailView(questionId: selectedId)
+            }
+        }
+        .task { await load() }
+    }
+
+    private var totalScore: Double {
+        questions.reduce(0) { $0 + ($1.score ?? 0) }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            questions = try await Task.detached {
+                try QvBridge.questionsByIds(exam.questionIds)
+            }.value
+            error = nil
+        } catch {
+            self.error = String(describing: error)
         }
     }
 }

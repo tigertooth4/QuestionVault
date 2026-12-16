@@ -927,6 +927,16 @@ public func qvQuestion(id: String)throws  -> String {
 })
 }
 /**
+ * 按 id 列表取题目摘要（保持传入顺序），供已存试卷详情渲染卡片。
+ */
+public func qvQuestionsByIds(idsJson: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeQvError.lift) {
+    uniffi_qv_ffi_fn_func_qv_questions_by_ids(
+        FfiConverterString.lower(idsJson),$0
+    )
+})
+}
+/**
  * 换一题：同范围同过滤，排除 exclude_ids，抽 1 道；无候选返回 null。
  */
 public func qvRedrawOne(reqJson: String)throws  -> String? {
@@ -1177,6 +1187,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_question() != 11781) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_qv_ffi_checksum_func_qv_questions_by_ids() != 47982) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_qv_ffi_checksum_func_qv_redraw_one() != 61669) {

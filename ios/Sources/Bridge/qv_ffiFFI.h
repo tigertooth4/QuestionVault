@@ -403,6 +403,11 @@ RustBuffer uniffi_qv_ffi_fn_func_qv_open_vault(RustBuffer path, RustCallStatus *
 RustBuffer uniffi_qv_ffi_fn_func_qv_question(RustBuffer id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_QUESTIONS_BY_IDS
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_QUESTIONS_BY_IDS
+RustBuffer uniffi_qv_ffi_fn_func_qv_questions_by_ids(RustBuffer ids_json, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_REDRAW_ONE
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_FN_FUNC_QV_REDRAW_ONE
 RustBuffer uniffi_qv_ffi_fn_func_qv_redraw_one(RustBuffer req_json, RustCallStatus *_Nonnull out_status
@@ -918,6 +923,12 @@ uint16_t uniffi_qv_ffi_checksum_func_qv_open_vault(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTION
 #define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTION
 uint16_t uniffi_qv_ffi_checksum_func_qv_question(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTIONS_BY_IDS
+#define UNIFFI_FFIDEF_UNIFFI_QV_FFI_CHECKSUM_FUNC_QV_QUESTIONS_BY_IDS
+uint16_t uniffi_qv_ffi_checksum_func_qv_questions_by_ids(void
     
 );
 #endif
