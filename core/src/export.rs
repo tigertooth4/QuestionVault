@@ -320,6 +320,19 @@ fn md_to_tex(
             out.push('\n');
             continue;
         }
+        // 源文直接写 \[ ... \] 的 display 公式：原样保留 + 单换行，并进入 display
+        // 状态以跳过内部空行——否则文本分支的 "\n\n" 会把空行插进数学模式，
+        // XeTeX 报 "Missing $ inserted" 整卷失败（测验五 l.227 即此因）
+        if trimmed.starts_with("\\[") || trimmed.starts_with("\\]") {
+            out.push_str(trimmed);
+            out.push('\n');
+            if trimmed.starts_with("\\[") {
+                in_display_math = !trimmed.contains("\\]");
+            } else {
+                in_display_math = false;
+            }
+            continue;
+        }
         if trimmed.starts_with("$$") {
             // v0.30.2 重写：v0.30.0 及之前闭合行输出 "$$\]"（多一个 $$，XeTeX 里
             // 等于又开一段 display math，配对全乱），单行 "$$...$$" 也只开不闭。
@@ -869,6 +882,24 @@ fn build_document(
             "__TOTAL_SCORE__",
             &total_score.map(fmt_score).unwrap_or_default(),
         );
+
+    // 用户模板骨架可能未定义 questionbox（内置题目模板依赖该环境），
+    // 缺则补 tcolorbox + 环境定义；已定义则不重复注入（\newtcolorbox 重定义会报错）
+    if !doc.contains("\\newtcolorbox{questionbox}")
+        && !doc.contains("\\newenvironment{questionbox}")
+    {
+        const GUARD: &str = "\\makeatletter\n\\@ifundefined{newtcolorbox}{\\usepackage{tcolorbox}}{}\n\\@ifundefined{questionbox}{\\newtcolorbox{questionbox}{colback=blue!2!white,colframe=blue!40!black,boxrule=0.4pt,arc=1mm,left=6pt,right=6pt,top=4pt,bottom=4pt}}{}\n\\makeatother\n";
+        match doc.find("\\begin{document}") {
+            Some(pos) => doc.insert_str(pos, GUARD),
+            None => match doc.find("\\documentclass") {
+                Some(dc) => {
+                    let nl = doc[dc..].find('\n').map(|i| dc + i + 1).unwrap_or(doc.len());
+                    doc.insert_str(nl, GUARD);
+                }
+                None => doc.insert_str(0, GUARD),
+            },
+        }
+    }
 
     if doc.contains("__QUESTIONS__") {
         doc = doc.replace("__QUESTIONS__", questions);
@@ -1627,6 +1658,40 @@ mod tests {
         assert!(body.contains("f(x,y)=x^2;"));
         // 数学块外的空行不受影响
         assert!(tex.contains("(2) $g(x)$"));
+    }
+
+    #[test]
+    fn literal_display_brackets_keep_single_newline() {
+        // 源文直接写 \[ ... \]（非 $$）：文本分支的 "\n\n" 曾把空行插进数学模式
+        // （测验五 l.227 "Missing $ inserted"）。字面 \[ / \] 行应单换行且内部空行丢弃。
+        let mut n = 0;
+        let tex = md_to_tex(
+            "设：\n\\[\n\nx=a\\cos t,\n\n\\]\n其中 $a>0$",
+            None,
+            None,
+            "",
+            &mut n,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let open = tex.find("\\[").unwrap();
+        let close = tex.find("\\]").unwrap();
+        let body = &tex[open..close];
+        assert!(!body.contains("\n\n"), "字面 display 内不应有空行，实际：{body:?}");
+        assert!(body.contains("x=a\\cos t,"));
+        assert!(tex.contains("其中 $a>0$"));
+    }
+
+    #[test]
+    fn missing_questionbox_env_is_injected() {
+        // 用户模板骨架未定义 questionbox 时自动补定义（否则 XeTeX 未定义环境致命）
+        let p = parse_template("\\documentclass{article}\n\\usepackage{tcolorbox}\n\\begin{document}\n__QUESTIONS__\n\\end{document}\n");
+        let doc = build_document(&p, "T", "D", 1, None, "\\begin{questionbox}x\\end{questionbox}", "", ExamMode::QuestionsOnly);
+        assert!(doc.contains("\\@ifundefined{questionbox}"));
+        // 已定义则不重复注入
+        let p2 = parse_template("\\documentclass{article}\n\\newtcolorbox{questionbox}{}\n\\begin{document}\n__QUESTIONS__\n\\end{document}\n");
+        let doc2 = build_document(&p2, "T", "D", 1, None, "Q", "", ExamMode::QuestionsOnly);
+        assert!(!doc2.contains("\\@ifundefined{questionbox}"));
     }
 
     #[test]
