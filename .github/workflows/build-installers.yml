@@ -71,11 +71,18 @@ jobs:
 
       - run: npm ci
 
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          args: ${{ matrix.args }}
+      # macOS runner 偶发 hdiutil "Resource busy" 导致 DMG 打包失败（flaky），
+      # 故直接构建并重试最多 3 次；产物由下一步 upload-artifact 收集
+      - name: Build installers (retry flaky dmg)
+        shell: bash
+        run: |
+          ok=0
+          for i in 1 2 3; do
+            if npm run tauri build -- ${{ matrix.args }}; then ok=1; break; fi
+            echo "::warning::build attempt $i failed, retrying"
+            sleep 10
+          done
+          [ "$ok" = 1 ]
 
       - uses: actions/upload-artifact@v4
         with:
