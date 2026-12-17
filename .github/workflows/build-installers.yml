@@ -86,12 +86,26 @@ jobs:
   release:
     name: Publish Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    # v0.48.9：main 推送也自动发版（tag 取 package.json 版本，首次出现时自动创建），
+    # 不再需要手动打 tag；v* tag 推送保持正式发版语义
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -99,6 +113,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          name: QuestionVault ${{ github.ref_name }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: QuestionVault ${{ steps.meta.outputs.tag }}
           files: artifacts/**/*
           generate_release_notes: true
