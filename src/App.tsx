@@ -9,7 +9,7 @@ import Sidebar, { defaultFilter, type FilterState } from "./components/Sidebar";
 import QuestionList from "./components/QuestionList";
 import QuestionView from "./components/QuestionView";
 import QuestionEditor from "./components/QuestionEditor";
-import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop, IconX } from "./components/icons";
+import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop } from "./components/icons";
 import { cancelSync, getSyncState, initSyncJob, subscribeSync, type SyncJobState } from "./lib/syncJob";
 import ImportView from "./components/ImportView";
 import InboxView from "./components/InboxView";
@@ -295,24 +295,27 @@ export default function App() {
     window.addEventListener("pointercancel", onUp);
   };
 
-  /** v0.32.6 题库助手抽屉左缘分隔条拖拽：向左拖变宽、向右拖变窄（v0.33.5 最小 224 / 最大 760），抬起落盘。 */
-  const startAsstResize = (e: React.MouseEvent) => {
+  /** v0.32.6 题库助手抽屉左缘分隔条拖拽：向左拖变宽、向右拖变窄（v0.33.5 最小 224 / 最大 760），抬起落盘。
+      v0.48.8 改 Pointer 事件：iPad 悬浮抽屉左缘把手同样可拖宽。 */
+  const startAsstResize = (e: React.PointerEvent) => {
     if (!assistantOpen) return;
     e.preventDefault();
     const startX = e.clientX;
     const startW = asstW;
     let lastW = startW;
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       lastW = Math.min(760, Math.max(224, startW + (startX - ev.clientX)));
       setAsstW(lastW);
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       localStorage.setItem("qv.assistantWidth", String(lastW));
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   /** 两栏之间的拖拽条：视觉 1px 发丝线；触控热区按 HIG 扩到 44pt（透明、不占布局），
@@ -1069,15 +1072,17 @@ export default function App() {
                 : "h-full rounded-2xl border border-stone-200/80 dark:border-stone-700/60 overflow-hidden"
             }
           >
-            {/* v0.48.8 iPad 悬浮抽屉左缘收回把手：拇指可及，不依赖被遮住的顶栏开关 */}
+            {/* v0.48.8 iPad 悬浮抽屉左缘中部宽度把手：向左拖变宽、向右拖变窄（Pointer 触控）；
+                收回走面板头部 X / 顶栏开关 */}
             {isCoarse && assistantOpen && (
-              <button
-                onClick={closeAssistant}
-                title="收回题库助手（对话保留）"
-                className="absolute left-0 top-1/2 -translate-y-1/2 z-10 w-6 h-16 rounded-r-full bg-stone-200/90 dark:bg-stone-700/90 text-stone-500 hover:bg-stone-300 dark:hover:bg-stone-600 flex items-center justify-center"
+              <div
+                onPointerDown={startAsstResize}
+                title="拖拽调整题库助手宽度"
+                style={{ touchAction: "none" }}
+                className="absolute left-0 top-1/2 -translate-y-1/2 z-10 w-6 h-20 cursor-col-resize flex items-center justify-center"
               >
-                <IconX className="w-3.5 h-3.5" />
-              </button>
+                <div className="w-1.5 h-16 rounded-full bg-stone-300 dark:bg-stone-600 active:bg-blue-500" />
+              </div>
             )}
             {/* v0.39.2：把题库管理当前勾选（checked）传给助手，发送时快照可见 */}
             {/* v0.41.2：待入库勾选（inboxSel）同样带给助手 */}
