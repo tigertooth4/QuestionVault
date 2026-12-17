@@ -9,7 +9,7 @@ import Sidebar, { defaultFilter, type FilterState } from "./components/Sidebar";
 import QuestionList from "./components/QuestionList";
 import QuestionView from "./components/QuestionView";
 import QuestionEditor from "./components/QuestionEditor";
-import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop } from "./components/icons";
+import { IconCloud, IconCloudAlert, IconCloudCheck, IconEdit, IconGitBranch, IconPause, IconRefresh, IconRefreshCw, IconRefreshCwOff, IconSparkles, IconStop, IconX } from "./components/icons";
 import { cancelSync, getSyncState, initSyncJob, subscribeSync, type SyncJobState } from "./lib/syncJob";
 import ImportView from "./components/ImportView";
 import InboxView from "./components/InboxView";
@@ -98,6 +98,11 @@ export default function App() {
       localStorage.setItem("qv.assistantOpen", prev ? "0" : "1");
       return !prev;
     });
+  };
+  /** v0.48.8 收回助手（悬浮抽屉左缘把手 / 面板头部 X 共用） */
+  const closeAssistant = () => {
+    localStorage.setItem("qv.assistantOpen", "0");
+    setAssistantOpen(false);
   };
   /** v0.33.2 题库助手开关：固定在窗口右缘的独立列（布局最右一列），抽屉开/关都不动，
    * 抽屉从按钮左侧滑出；垂直方向与模块页顶行（标签行 / 工具条）对齐。
@@ -1033,21 +1038,50 @@ export default function App() {
             打开时宽度 = 抽屉内容宽 asstW + 开关列宽 - 右 3px（与按钮右缘/卡片右边线对齐），
             即抽屉滑到开关列正下方，按钮下方整条竖带归抽屉使用（列透明，抽屉直达窗口右缘） */}
         <div
-          className="shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out"
-          style={{
-            width: assistantOpen ? asstW + btnColW - 3 : 0,
-            marginTop: asstTop,
-            // 底缘留 3px（与内容区圆角卡片的 p-[3px] 底边距一致）
-            height: `calc(100% - ${asstTop + 3}px)`,
-          }}
+          className={
+            isCoarse
+              ? // v0.48.8 iPad：悬浮抽屉——绝对定位覆盖在内容之上，不挤压各栏；
+                // 收起时整体平移出右缘（父容器 overflow-hidden 裁掉），对话常驻不丢
+                `absolute right-0 z-30 overflow-hidden transition-transform duration-300 ease-in-out ${
+                  assistantOpen ? "translate-x-0" : "translate-x-full pointer-events-none"
+                }`
+              : "shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out"
+          }
+          style={
+            isCoarse
+              ? {
+                  top: asstTop,
+                  height: `calc(100% - ${asstTop + 3}px)`,
+                  width: `min(${asstW}px, 78vw)`,
+                }
+              : {
+                  width: assistantOpen ? asstW + btnColW - 3 : 0,
+                  marginTop: asstTop,
+                  // 底缘留 3px（与内容区圆角卡片的 p-[3px] 底边距一致）
+                  height: `calc(100% - ${asstTop + 3}px)`,
+                }
+          }
         >
-          <div className="h-full rounded-2xl border border-stone-200/80 dark:border-stone-700/60 overflow-hidden">
+          <div
+            className={
+              isCoarse
+                ? "relative h-full rounded-l-2xl border-l border-stone-200/80 dark:border-stone-700/60 bg-white dark:bg-stone-900 shadow-[-12px_0_32px_rgba(0,0,0,0.18)] overflow-hidden"
+                : "h-full rounded-2xl border border-stone-200/80 dark:border-stone-700/60 overflow-hidden"
+            }
+          >
+            {/* v0.48.8 iPad 悬浮抽屉左缘收回把手：拇指可及，不依赖被遮住的顶栏开关 */}
+            {isCoarse && assistantOpen && (
+              <button
+                onClick={closeAssistant}
+                title="收回题库助手（对话保留）"
+                className="absolute left-0 top-1/2 -translate-y-1/2 z-10 w-6 h-16 rounded-r-full bg-stone-200/90 dark:bg-stone-700/90 text-stone-500 hover:bg-stone-300 dark:hover:bg-stone-600 flex items-center justify-center"
+              >
+                <IconX className="w-3.5 h-3.5" />
+              </button>
+            )}
             {/* v0.39.2：把题库管理当前勾选（checked）传给助手，发送时快照可见 */}
             {/* v0.41.2：待入库勾选（inboxSel）同样带给助手 */}
-            <AssistantPanel onClose={() => {
-              localStorage.setItem("qv.assistantOpen", "0");
-              setAssistantOpen(false);
-            }} selected={[...checked]} inboxSelected={inboxSel} />
+            <AssistantPanel onClose={closeAssistant} selected={[...checked]} inboxSelected={inboxSel} />
           </div>
         </div>
 
