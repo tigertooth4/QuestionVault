@@ -16,14 +16,18 @@ export interface ChapterNode {
 /**
  * 解析名称开头的"数值"：阿拉伯数字（123）或中文数字（一~亿，支持 十/百/千 组合，
  * 如 十二、二十、一百零五）。没有数值前缀返回 null。
- * 用于排序：否则 localeCompare 按拼音排，"一"(yi) 会落到"五"(wu) 后面。
+ * v0.48.7：先剥掉开头的「§/第/章/节」序数标记再解析（与 iPhone 端 QvChapter.swift
+ * qvLeadingNumber 规则一致）——否则 localeCompare 按拼音排，"一"(yi) 会落到"五"(wu) 后面。
  */
 export function leadingNumber(s: string): number | null {
-  // 允许 "第N章 / 第N节" 这类前缀
-  const digits = s.match(/^(?:第)?\d+/);
+  let t = s.trim();
+  // 剥掉开头 §/第/章/节（Swift 版同款循环）
+  while (t.length > 0 && "§第章节".includes(t[0])) t = t.slice(1);
+  // 允许 "第N章 / 第N节" 这类前缀；用 [0-9] 而非 \d（与 Swift 版一致，语义明确不含其他数字字符）
+  const digits = t.match(/^(?:第)?[0-9]+/);
   if (digits) return parseInt(digits[0].replace(/^第/, ""), 10);
   const zh: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-  const rest = s.startsWith("第") ? s.slice(1) : s;
+  const rest = t.startsWith("第") ? t.slice(1) : t;
   let total = 0;
   let section = 0;
   let saw = false;
@@ -51,12 +55,16 @@ export function leadingNumber(s: string): number | null {
   return saw ? total + section : null;
 }
 
-/** 名称比较：都有数值前缀先比数值（一<二<…<十<十二），其余按中文拼音。 */
+/**
+ * 名称比较：都有数值前缀先比数值（一<二<…<十<十二）；只有一个有数值时有序数的排前面；
+ * 都没有数值时按 Unicode 码位序（部首笔画序），不按拼音（v0.48.7，与 iPhone 端 qvCompareName 一致）。
+ */
 export function compareName(a: string, b: string): number {
   const na = leadingNumber(a);
   const nb = leadingNumber(b);
   if (na !== null && nb !== null && na !== nb) return na - nb;
-  return a.localeCompare(b, "zh");
+  if ((na === null) !== (nb === null)) return na !== null ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 export function buildChapterTree(stats: { chapter: string; count: number }[], sortAsc: boolean): ChapterNode[] {
