@@ -157,10 +157,13 @@ export default function Sidebar({
         : [...filter.knowledge, tag],
     });
 
-  // 章节列表高度可拖拽调整（40 ~ 600px，最小高度较原先减半），记忆在 localStorage
+  // 章节列表高度可拖拽调整（~600px），记忆在 localStorage；
+  // 最小高度：桌面 40px、iPad 触屏再减半 20px
+  const chMinH =
+    typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches ? 20 : 40;
   const [chHeight, setChHeight] = useState(() => {
     const v = Number(localStorage.getItem("qv.chapterListHeight"));
-    return v >= 40 && v <= 600 ? v : 192;
+    return v >= chMinH && v <= 600 ? v : 192;
   });
   // 章节树折叠状态（存"被折叠的节点"，新章节默认展开）
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
@@ -603,7 +606,7 @@ export default function Sidebar({
     const startY = e.clientY;
     const startH = chHeight;
     const onMove = (ev: PointerEvent) => {
-      setChHeight(Math.min(600, Math.max(40, startH + ev.clientY - startY)));
+      setChHeight(Math.min(600, Math.max(chMinH, startH + ev.clientY - startY)));
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
