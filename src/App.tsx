@@ -206,12 +206,19 @@ export default function App() {
   const [listW, setListW] = useState(() => loadWidth("qv.listWidth", isCoarse ? 320 : 380, listMinW, listMaxW(window.innerWidth)));
   /** v0.32.6 题库助手抽屉宽度（左缘分条拖拽调整）；v0.33.5 最小宽 320 → 224（减 30%） */
   const [asstW, setAsstW] = useState(() => loadWidth("qv.assistantWidth", 400, 224, 760));
+  /** v0.48.9 悬浮抽屉高度/上缘偏移记忆：收起再滑出按上次尺寸；null 高度 = 撑满可用区 */
+  const [asstOffTop, setAsstOffTop] = useState(() => {
+    const v = Number(localStorage.getItem("qv.assistantOffTop"));
+    return Number.isFinite(v) ? v : 0;
+  });
+  const [asstH, setAsstH] = useState<number | null>(() => {
+    const v = Number(localStorage.getItem("qv.assistantHeight"));
+    return v >= 200 ? v : null;
+  });
+  const [rowH, setRowH] = useState(() => window.innerHeight);
   /** v0.32.8 抽屉上缘：运行时测量当前模块第一个圆角卡片顶到内容行顶的距离，
    * 让抽屉上缘与左侧圆角矩形齐平（硬编码 px 会随平台字体度量偏差 1–2px） */
   const [asstTop, setAsstTop] = useState(0);
-  /** v0.33.3 右侧开关列宽度：抽屉打开时向右扩展这么多（负边距滑到按钮列下方），
-   * 按钮下方那条竖带给抽屉用；按钮列本身透明，视觉上抽屉直达窗口右缘 */
-  const [btnColW, setBtnColW] = useState(0);
   const contentRowRef = useRef<HTMLDivElement>(null);
   const btnColRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -219,8 +226,7 @@ export default function App() {
     if (!row) return;
     const measure = () => {
       const rowTop = row.getBoundingClientRect().top;
-      const col = btnColRef.current;
-      if (col) setBtnColW(Math.round(col.getBoundingClientRect().width));
+      setRowH(row.clientHeight);
       const cards = row.querySelectorAll(".rounded-2xl");
       for (const c of cards) {
         // hidden 模块（display:none）下的卡片没有布局矩形，跳过
@@ -312,6 +318,44 @@ export default function App() {
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       localStorage.setItem("qv.assistantWidth", String(lastW));
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  /** v0.48.9 悬浮抽屉几何：上缘绝对位置 / 可用高度 / 生效高度（记忆值钳进可用区） */
+  const asstTopAbs = Math.min(Math.max(3, asstTop + 5 + asstOffTop), Math.max(3, rowH - 205));
+  const asstAutoH = Math.max(200, rowH - asstTopAbs - 5);
+  const asstEffH = Math.min(asstH ?? asstAutoH, asstAutoH);
+
+  /** v0.48.9 上/下缘高度把手：下缘拖改高度；上缘拖同时移上缘与改高度；抬起落盘记忆 */
+  const startAsstVertResize = (edge: "top" | "bottom") => (e: React.PointerEvent) => {
+    if (!assistantOpen) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startTop = asstTopAbs;
+    const startH = asstEffH;
+    let lastTop = startTop;
+    let lastH = startH;
+    const onMove = (ev: PointerEvent) => {
+      const delta = ev.clientY - startY;
+      if (edge === "bottom") {
+        lastH = Math.min(Math.max(200, startH + delta), rowH - startTop - 5);
+        setAsstH(lastH);
+      } else {
+        lastTop = Math.min(Math.max(3, startTop + delta), rowH - 205);
+        lastH = rowH - lastTop - 5;
+        setAsstOffTop(lastTop - (asstTop + 5));
+        setAsstH(lastH);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      localStorage.setItem("qv.assistantOffTop", String(lastTop - (asstTop + 5)));
+      localStorage.setItem("qv.assistantHeight", String(lastH));
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -1021,60 +1065,34 @@ export default function App() {
           </div>
         </div>
 
-        {/* v0.32.6 助手抽屉左缘分隔条：即助手区域左边线，拖拽调整抽屉宽度（仅打开时可见） */}
+        {/* v0.48.9 题库助手悬浮抽屉（桌面 + iPad 统一）：绝对定位覆盖内容、不挤占各栏；
+            常驻 DOM 收起不丢对话；上缘 asstTop 与内容卡片顶对齐、底缘留 3px；
+            宽度 asstW（上限 78vw）由左缘中部把手拖调；阴影 + 左圆角营造浮起质感 */}
         <div
-          onMouseDown={startAsstResize}
-          title="拖拽调整题库助手宽度"
-          className={`shrink-0 cursor-col-resize group relative transition-all ${
-            // v0.45.0 触屏下隐藏拖拽条（鼠标事件驱动，触屏拖不了）
-            assistantOpen && !isCoarse ? "w-[5px]" : "w-0"
+          // v0.48.9 桌面与 iPad 统一悬浮抽屉：绝对定位覆盖在内容之上，不挤占各栏；
+          // 收起时整体平移出右缘（父容器 overflow-hidden 裁掉），对话常驻不丢
+          // 外层不能 overflow-hidden：会把内层圆角阴影裁掉（v0.48.9 阴影不圆角的根因）
+          className={`absolute right-[4px] z-30 transition-transform duration-300 ease-in-out ${
+            assistantOpen ? "translate-x-0" : "translate-x-[calc(100%+10px)] pointer-events-none"
           }`}
-        >
-          <div className="absolute inset-y-3 left-1/2 -translate-x-1/2 w-px bg-blue-400/0 group-hover:bg-blue-400/80 group-active:bg-blue-500 transition-colors" />
-        </div>
-
-        {/* v0.32.2 题库助手抽屉：右侧滑出（宽度动画，其他栏目整体左移），
-            常驻 DOM 收起不丢对话；宽度 0 时 overflow-hidden 完全隐藏。
-            v0.32.6：宽度可拖调（asstW），圆角矩形边界
-            v0.32.8：上缘/高度改为测量值 asstTop，与左侧圆角卡片顶对齐（题库管理/智能组卷）
-            v0.33.3：上缘/底缘开、关保持同一值——动画只有宽度变化，不再伴随高度缩小；
-            打开时宽度 = 抽屉内容宽 asstW + 开关列宽 - 右 3px（与按钮右缘/卡片右边线对齐），
-            即抽屉滑到开关列正下方，按钮下方整条竖带归抽屉使用（列透明，抽屉直达窗口右缘） */}
-        <div
-          className={
-            isCoarse
-              ? // v0.48.8 iPad：悬浮抽屉——绝对定位覆盖在内容之上，不挤压各栏；
-                // 收起时整体平移出右缘（父容器 overflow-hidden 裁掉），对话常驻不丢
-                `absolute right-0 z-30 overflow-hidden transition-transform duration-300 ease-in-out ${
-                  assistantOpen ? "translate-x-0" : "translate-x-full pointer-events-none"
-                }`
-              : "shrink-0 overflow-hidden transition-[width] duration-300 ease-in-out"
-          }
-          style={
-            isCoarse
-              ? {
-                  top: asstTop,
-                  height: `calc(100% - ${asstTop + 3}px)`,
-                  width: `min(${asstW}px, 78vw)`,
-                }
-              : {
-                  width: assistantOpen ? asstW + btnColW - 3 : 0,
-                  marginTop: asstTop,
-                  // 底缘留 3px（与内容区圆角卡片的 p-[3px] 底边距一致）
-                  height: `calc(100% - ${asstTop + 3}px)`,
-                }
-          }
+          style={{
+            // 四缘内缩：右缘离 app 边 4px；上/下缘与高度可拖调并记忆
+            top: asstTopAbs,
+            height: asstEffH,
+            width: `min(${asstW}px, 78vw)`,
+          }}
         >
           <div
-            className={
-              isCoarse
-                ? "relative h-full rounded-l-2xl border-l border-stone-200/80 dark:border-stone-700/60 bg-white dark:bg-stone-900 shadow-[-12px_0_32px_rgba(0,0,0,0.18)] overflow-hidden"
-                : "h-full rounded-2xl border border-stone-200/80 dark:border-stone-700/60 overflow-hidden"
-            }
+            className={`relative h-full rounded-2xl border border-stone-200/80 dark:border-stone-700/60 bg-white dark:bg-stone-900 overflow-hidden ${
+              // 收起时去掉阴影：否则平移出屏后 48px 模糊仍会在右缘漏出一条影
+              assistantOpen
+                ? "shadow-[0_0_0_1px_rgba(0,0,0,0.10),0_16px_48px_rgba(0,0,0,0.45)]"
+                : "shadow-none"
+            }`}
           >
-            {/* v0.48.8 iPad 悬浮抽屉左缘中部宽度把手：向左拖变宽、向右拖变窄（Pointer 触控）；
+            {/* 左缘中部宽度把手：向左拖变宽、向右拖变窄（Pointer 鼠标/触控通用）；
                 收回走面板头部 X / 顶栏开关 */}
-            {isCoarse && assistantOpen && (
+            {assistantOpen && (
               <div
                 onPointerDown={startAsstResize}
                 title="拖拽调整题库助手宽度"
@@ -1082,6 +1100,27 @@ export default function App() {
                 className="absolute left-0 top-1/2 -translate-y-1/2 z-10 w-6 h-20 cursor-col-resize flex items-center justify-center"
               >
                 <div className="w-1.5 h-16 rounded-full bg-stone-300 dark:bg-stone-600 active:bg-blue-500" />
+              </div>
+            )}
+            {/* v0.48.9 上/下缘中部高度把手：拖拽改高度（上缘同时移位置），尺寸落盘记忆 */}
+            {assistantOpen && (
+              <div
+                onPointerDown={startAsstVertResize("top")}
+                title="拖拽调整助手高度 / 上缘位置"
+                style={{ touchAction: "none" }}
+                className="absolute top-0 left-1/2 -translate-x-1/2 z-10 h-5 w-24 cursor-row-resize flex items-center justify-center"
+              >
+                <div className="h-1.5 w-16 rounded-full bg-stone-300 dark:bg-stone-600 active:bg-blue-500" />
+              </div>
+            )}
+            {assistantOpen && (
+              <div
+                onPointerDown={startAsstVertResize("bottom")}
+                title="拖拽调整助手高度"
+                style={{ touchAction: "none" }}
+                className="absolute bottom-0 left-1/2 -translate-x-1/2 z-10 h-5 w-24 cursor-row-resize flex items-center justify-center"
+              >
+                <div className="h-1.5 w-16 rounded-full bg-stone-300 dark:bg-stone-600 active:bg-blue-500" />
               </div>
             )}
             {/* v0.39.2：把题库管理当前勾选（checked）传给助手，发送时快照可见 */}
