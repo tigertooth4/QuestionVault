@@ -2,6 +2,7 @@
 //! 整个数据库可从 questions/ 目录全量重建，不参与同步。
 
 use crate::model::*;
+use crate::pipeline::truncate_math_safe;
 use crate::tokenize;
 use anyhow::Result;
 use rusqlite::{
@@ -320,29 +321,11 @@ impl IndexDb {
         let snippet: String = content.chars().take(160).collect();
         // 列表渲染用：截到答案标记之前、最多 400 字符（前端每行都要跑 KaTeX，
         // 传整篇正文会让大题库列表严重卡顿）。
-        // 硬截断可能切在 $...$ 公式中间：剩下的 $ 数为奇数时，整段公式会退回
-        // 原始文本显示（详情页读全文不受影响，只有列表露馅），所以把最后一个
-        // 未配对的 $ 连同其半截公式一并丢掉。
-        let list_body: String = {
-            let head = content.split("\n## 答案").next().unwrap_or(&content);
-            let mut truncated: String = head.chars().take(400).collect();
-            if truncated.matches('$').count() % 2 == 1 {
-                let mut seen = 0;
-                let mut cut_byte = None;
-                for (bi, ch) in truncated.char_indices() {
-                    if ch == '$' {
-                        if seen % 2 == 0 {
-                            cut_byte = Some(bi); // 最后一个开 $（出现序号为偶数）
-                        }
-                        seen += 1;
-                    }
-                }
-                if let Some(bi) = cut_byte {
-                    truncated.truncate(bi);
-                }
-            }
-            truncated
-        };
+        // 硬截断可能切在公式中间：无论 $…$、$$…$$ 还是 \(…\)、\[…\]，没闭合
+        // 的定界符都会让整段公式在卡片里退回原始文本（详情页读全文不受影响，
+        // 只有列表露馅）。用共享的 math-safe 截断把未闭合公式连同起点一并丢掉。
+        let head = content.split("\n## 答案").next().unwrap_or(&content);
+        let list_body = truncate_math_safe(head, 400);
         let knowledge_raw: String = row.get(8)?;
         Ok(QuestionSummary {
             id: row.get(0)?,
@@ -1401,6 +1384,36 @@ mod tests {
             !list_body.contains("\\iiint"),
             "半截公式应被丢弃: {list_body:?}"
         );
+    }
+
+    #[test]
+    fn list_body_truncation_drops_unclosed_bracket_math() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = IndexDb::open(&tmp.path().join("index.db")).unwrap();
+        // 复现 MA 题库 01a24556：400 字截断点落在 \[…\] 块中、$ 恰好成对。
+        // 旧逻辑只看 $ 数量，于是留下未闭合的 \[，卡片显示原始 LaTeX。
+        let filler = "字".repeat(380);
+        let body = format!(
+            "保留 $a^2$ {filler} \\[ \\Omega_n(a)=\\left\\{{x_1,x_2\\cdots,x_n\\right\\}} \\] 结尾"
+        );
+        let cut: String = body.chars().take(400).collect();
+        assert_eq!(cut.matches('$').count() % 2, 0);
+        assert!(cut.contains("\\["));
+        assert!(!cut.contains("\\]"));
+
+        db.upsert_question("a/question.md", &sample_doc("q1", &body, "c", 3))
+            .unwrap();
+        let hits = db.search("", &SearchFilter::default()).unwrap();
+        let list_body = &hits[0].body;
+        assert!(
+            !list_body.contains("\\["),
+            "未闭合块级公式应被丢弃: {list_body:?}"
+        );
+        assert!(
+            list_body.contains("保留 $a^2$"),
+            "截断点之前的公式应保留: {list_body:?}"
+        );
+        assert!(list_body.starts_with("保留 "));
     }
 
     #[test]

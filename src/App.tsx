@@ -979,6 +979,7 @@ export default function App() {
           </div>
           <div className={`flex-1 min-h-0 min-w-0 flex flex-col ${importTab === "import" ? "" : "hidden"}`}>
             <ImportView
+              active={module === "import" && importTab === "import"}
               onVaultChanged={() => {
                 refreshStats();
                 doSearch(filter);

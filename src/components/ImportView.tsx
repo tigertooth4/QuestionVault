@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { describeJob, estimateImport, formatDuration, getImportJob, resetImportJob, setImportJobPaused, subscribeImportJob, type ImportJob } from "../lib/importJob";
 import { IconBackground, IconPause, IconPlay, IconStop } from "./icons";
+import { imageExtFromMime, imageFilesFromClipboard, isTextEditable } from "../lib/clipboardImages";
 
 /** File（剪贴板图片）→ base64（去掉 DataURL 前缀）。 */
 function fileToBase64(file: File): Promise<string> {
@@ -17,11 +18,64 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+/** 剪贴板图片格式后端不收时（如 macOS 的 image/tiff）用 canvas 统一转 PNG。 */
+function fileToPngBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("canvas 不可用");
+        ctx.drawImage(img, 0, 0);
+        const dataUrl = canvas.toDataURL("image/png");
+        resolve(dataUrl.slice(dataUrl.indexOf(",") + 1));
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("无法解码剪贴板图片"));
+    };
+    img.src = url;
+  });
+}
+
+/** 导入页暂存的一张待导入图片（b64=null 表示缩略图还在准备）。 */
+type StagedImage = {
+  id: string;
+  name: string;
+  b64: string | null;
+  ext: string | null;
+  mime: string;
+};
+
+/** 规范化扩展名 → 预览用 MIME。 */
+const MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+
+const MAX_STAGED_IMAGES = 64;
+/** 拖入时可读取的图片扩展名（与后端 read_image_file 的接受范围一致）。 */
+const DROPPED_IMAGE_EXT = /\.(png|jpe?g|webp|gif)$/i;
+
 /** 导入题目模块：选 PDF/图片 → AI 管线。导入在后台线程运行，切到其他模块不中断，底部迷你进度条可随时调回。 */
 export default function ImportView({
   onVaultChanged,
+  active = true,
 }: {
   onVaultChanged: () => void;
+  /** 本页当前是否可见（导入 tab 激活）。App 里未激活的视图只是 hidden 但仍挂载。 */
+  active?: boolean;
 }) {
   const [path, setPath] = useState("");
   const [pageRanges, setPageRanges] = useState("");
@@ -97,6 +151,13 @@ export default function ImportView({
   // 导入任务状态来自全局 store：切走模块再切回来，进度/日志都在
   const [job, setJob] = useState<ImportJob>(() => getImportJob());
   const [startError, setStartError] = useState<string | null>(null);
+  /** 粘贴 / 拖入的图片：先显示缩略图并允许继续添加，准备好后点「开始导入」才提交 */
+  const [staged, setStaged] = useState<StagedImage[]>([]);
+  const [dragActive, setDragActive] = useState(false);
+  const stagedSeq = useRef(0);
+  const stagedPending = staged.some((s) => !s.b64);
+  /** 最近一次 Tauri 原生拖放落下的时间：防止同一次拖放在 DOM drop 里被再处理一遍 */
+  const lastNativeDropAt = useRef(0);
   const logRef = useRef<HTMLDivElement>(null);
   const doneHandled = useRef(false);
 
@@ -163,11 +224,35 @@ export default function ImportView({
   };
 
   const start = async () => {
-    if (!path) return;
     if (!sourceReady) {
       setStartError(sourceHint());
       return;
     }
+    // 有暂存图片：等缩略图全部就绪后，一次提交所有图片
+    if (staged.length > 0) {
+      if (stagedPending) return;
+      if (staged.length > MAX_STAGED_IMAGES) {
+        setStartError(`一次最多导入 ${MAX_STAGED_IMAGES} 张图片`);
+        return;
+      }
+      resetImportJob();
+      setStartError(null);
+      try {
+        await api.importPaste(
+          staged.map((s) => ({ b64: s.b64!, ext: s.ext! })),
+          screenExercises,
+          buildChapters(),
+          resolvedSource,
+          resolvedDetail || undefined,
+          skipExamples,
+        );
+        setStaged([]); // 已交给后台导入任务，清空缩略图
+      } catch (e) {
+        setStartError(`粘贴导入启动失败：${e}`);
+      }
+      return;
+    }
+    if (!path) return;
     const pe = checkPageRanges();
     setPageErr(pe);
     if (pe) return;
@@ -195,35 +280,178 @@ export default function ImportView({
     return Number.isFinite(v) && v >= 140 ? v : 176;
   });
 
-  /** 粘贴截图导入：剪贴板里有图片时拦截粘贴事件（纯文本粘贴不受影响）。 */
-  const onPasteImages = async (e: React.ClipboardEvent) => {
-    const files: File[] = [];
-    for (const item of Array.from(e.clipboardData?.items ?? [])) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const f = item.getAsFile();
-        if (f) files.push(f);
-      }
+  /** 追加到暂存队列（最多 MAX_STAGED_IMAGES 张）；返回实际被接受的那部分。 */
+  const appendStaged = (items: Omit<StagedImage, "id">[]): StagedImage[] => {
+    const room = Math.max(0, MAX_STAGED_IMAGES - staged.length);
+    const accepted = items.slice(0, room).map((it) => ({ ...it, id: `staged-${stagedSeq.current++}` }));
+    if (accepted.length === 0) {
+      setStartError(`一次最多导入 ${MAX_STAGED_IMAGES} 张图片（可先移除一部分再加）`);
+      return accepted;
     }
+    if (accepted.length < items.length) {
+      setStartError(`一次最多导入 ${MAX_STAGED_IMAGES} 张图片，已忽略多出的 ${items.length - accepted.length} 张`);
+    } else {
+      setStartError(null);
+    }
+    setStaged((prev) => [...prev, ...accepted]);
+    return accepted;
+  };
+
+  /** 准备一张图片的缩略图数据：可直传的格式读 base64，其它（如 macOS 的 image/tiff）用 canvas 转 PNG。 */
+  const prepareStaged = async (file: File, id: string) => {
+    try {
+      const ext = imageExtFromMime(file.type);
+      let b64: string;
+      let normalized: string;
+      if (ext) {
+        b64 = await fileToBase64(file);
+        normalized = ext;
+      } else {
+        b64 = await fileToPngBase64(file);
+        normalized = "png";
+      }
+      setStaged((prev) => prev.map((s) => (s.id === id ? { ...s, b64, ext: normalized, mime: MIME_BY_EXT[normalized] } : s)));
+    } catch (err) {
+      setStaged((prev) => prev.filter((s) => s.id !== id));
+      setStartError(`有一张图片无法读取，已忽略：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  /** 粘贴 / HTML5 拖放拿到的图片文件：先插入占位缩略图，再异步准备 base64。 */
+  const addImageFiles = (files: File[]) => {
+    const accepted = appendStaged(
+      files.map((f) => ({ name: f.name || "剪贴板图片", b64: null, ext: null, mime: "image/png" })),
+    );
+    accepted.forEach((s, i) => void prepareStaged(files[i], s.id));
+  };
+
+  /** 拖入的图片文件路径 → 后端读成 base64 → 直接加入暂存队列（不再绕回 File）。 */
+  const addDroppedPaths = async (paths: string[]) => {
+    const imagePaths = paths.filter((p) => DROPPED_IMAGE_EXT.test(p));
+    const skipped = paths.length - imagePaths.length;
+    const results = await Promise.all(
+      imagePaths.map(async (p) => {
+        try {
+          return { ok: true as const, ...(await api.readImageFile(p)) };
+        } catch (err) {
+          return { ok: false as const, error: String(err) };
+        }
+      }),
+    );
+    const good: { b64: string; ext: string; name: string }[] = [];
+    const errors: string[] = [];
+    for (const r of results) {
+      if (r.ok) good.push({ b64: r.b64, ext: r.ext, name: r.name });
+      else errors.push(r.error);
+    }
+    if (good.length > 0) {
+      appendStaged(good.map((g) => ({ name: g.name, b64: g.b64, ext: g.ext, mime: MIME_BY_EXT[g.ext] ?? "image/png" })));
+    }
+    const notes: string[] = [];
+    if (errors.length > 0) notes.push(`有 ${errors.length} 张图片读取失败：${errors[0]}`);
+    if (skipped > 0) notes.push(`已忽略 ${skipped} 个不是图片的文件`);
+    if (notes.length > 0) {
+      const note = notes.join("；");
+      setStartError((prev) => (prev ? `${prev}；${note}` : note));
+    }
+  };
+
+  /** 粘贴截图：剪贴板里有图片时拦下（纯文本粘贴不受影响），只暂存成缩略图，点「开始导入」才真正导入。 */
+  const onPasteImages = (e: React.ClipboardEvent) => {
+    const files = imageFilesFromClipboard(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
-    if (job.running) {
-      setStartError("已有导入任务进行中，请等它结束（或中断）后再粘贴");
-      return;
-    }
-    if (!sourceReady) {
-      setStartError(sourceHint());
-      return;
-    }
-    setStartError(null);
-    try {
-      const images = await Promise.all(
-        files.map(async (f) => ({ b64: await fileToBase64(f), ext: f.type.split("/")[1] ?? "png" })),
-      );
-      resetImportJob();
-      await api.importPaste(images, screenExercises, buildChapters(), resolvedSource, resolvedDetail || undefined, skipExamples);
-    } catch (err) {
-      setStartError(`粘贴导入启动失败：${err}`);
-    }
+    addImageFiles(files);
+  };
+
+  /** Tauri 事件回调里总是调用最新一次渲染的 addDroppedPaths（避免闭包拿到旧的 staged 长度）。 */
+  const addDroppedPathsRef = useRef(addDroppedPaths);
+  addDroppedPathsRef.current = addDroppedPaths;
+
+  // 文件从 Finder 拖入：macOS 上由 Tauri 的原生拖放事件接管（不走 DOM drop），导入页激活时注册
+  useEffect(() => {
+    if (!active) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const stop = await getCurrentWebview().onDragDropEvent((event) => {
+          const p = event.payload;
+          if (p.type === "enter" || p.type === "over") {
+            setDragActive(true);
+          } else if (p.type === "leave") {
+            setDragActive(false);
+          } else if (p.type === "drop") {
+            setDragActive(false);
+            lastNativeDropAt.current = Date.now();
+            if (p.paths.length > 0) void addDroppedPathsRef.current(p.paths);
+          }
+        });
+        if (disposed) stop();
+        else unlisten = stop;
+      } catch {
+        /* 非 Tauri 环境（浏览器预览）没有原生拖放事件 */
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+      setDragActive(false);
+    };
+  }, [active]);
+
+  /** 浏览器 / HTML5 拖放的兜底（Tauri 原生拖放接管时不会走到这里）。 */
+  const onDomDragOver = (e: React.DragEvent) => {
+    if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+    e.preventDefault();
+    setDragActive(true);
+  };
+  const onDomDragLeave = (e: React.DragEvent) => {
+    const next = e.relatedTarget;
+    if (next instanceof Node && e.currentTarget.contains(next)) return;
+    setDragActive(false);
+  };
+  const onDomDrop = (e: React.DragEvent) => {
+    if (e.dataTransfer.files.length === 0) return;
+    e.preventDefault();
+    setDragActive(false);
+    if (Date.now() - lastNativeDropAt.current < 1000) return; // 原生事件刚处理过同一次拖放
+    const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/"));
+    if (files.length > 0) addImageFiles(files);
+  };
+
+  /**
+   * WKWebView（Safari 同源）只在**可编辑元素聚焦**时才派发 paste 事件：
+   * 之前 onPaste 挂在普通 div 上，用户没点进输入框时按 ⌘V 根本没反应。
+   * 这里放一个不可见的 textarea 当“粘贴承接器”，导入页激活时持有焦点；
+   * 用户点进输入框/下拉框时焦点照常归它们，点空白处后由 onMouseUp 把焦点还回来。
+   */
+  const sinkRef = useRef<HTMLTextAreaElement>(null);
+  const coarsePointer =
+    typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true;
+  useEffect(() => {
+    if (!active || coarsePointer) return; // iPad 触屏：聚焦可编辑元素会弹软键盘，维持原行为
+    const sink = sinkRef.current;
+    if (!sink) return;
+    if (!isTextEditable(document.activeElement)) sink.focus({ preventScroll: true });
+    return () => {
+      if (document.activeElement === sink) sink.blur();
+    };
+  }, [active, coarsePointer]);
+
+  /** Safari 点空白处/按钮会把焦点掉到 body，导致后续 ⌘V 没反应：mouseup 后把焦点还给承接器。 */
+  const refocusSink = (e: React.MouseEvent) => {
+    if (!active || coarsePointer) return;
+    if (e.button !== 0) return; // 右键菜单/中键不抢焦点
+    const el = e.target instanceof Element ? e.target : null;
+    if (!el) return;
+    const editable = el.closest("input, textarea, [contenteditable='true']");
+    if (editable && isTextEditable(editable as HTMLElement)) return; // 焦点留在用户正在编辑的框里
+    if (el.closest("select, a[href]")) return; // 下拉/链接别抢
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return; // 正在选文字
+    sinkRef.current?.focus({ preventScroll: true });
   };
 
   /** 把题库现有章节路径填入目录框（作为本书目录的起点，再按需增删）。 */
@@ -256,7 +484,62 @@ export default function ImportView({
 
   // v0.27.2：外栏背景 + 3px 留白，内容区圆角卡片与题库管理统一
   return (
-    <div className="flex-1 min-w-0 h-full bg-stone-50 p-[3px] flex flex-col" onPaste={onPasteImages}>
+    <div
+      className="flex-1 min-w-0 h-full bg-stone-50 p-[3px] flex flex-col"
+      onPaste={onPasteImages}
+      onMouseUp={refocusSink}
+      onDragOver={onDomDragOver}
+      onDragLeave={onDomDragLeave}
+      onDrop={onDomDrop}
+    >
+      {/* 粘贴承接器：不可见、不可点、不参与 tab 序，只负责让 WKWebView 派发 ⌘V 的 paste 事件 */}
+      <textarea
+        ref={sinkRef}
+        aria-hidden="true"
+        tabIndex={-1}
+        onInput={(e) => {
+          e.currentTarget.value = "";
+        }}
+        onKeyDown={(e) => {
+          // 焦点在这个隐藏框里时，页面滚动键（空格/方向键/PageUp/Down/Home/End）被它吃掉；
+          // 这里自己把导入页卡片滚动起来，页面其余键盘行为不受影响。
+          if (e.metaKey || e.ctrlKey || e.altKey) return;
+          const card = e.currentTarget.nextElementSibling;
+          if (!(card instanceof HTMLElement)) return;
+          const page = Math.max(80, card.clientHeight * 0.85);
+          let delta = 0;
+          switch (e.key) {
+            case "ArrowDown":
+              delta = 40;
+              break;
+            case "ArrowUp":
+              delta = -40;
+              break;
+            case "PageDown":
+              delta = page;
+              break;
+            case "PageUp":
+              delta = -page;
+              break;
+            case " ":
+              delta = e.shiftKey ? -page : page;
+              break;
+            case "Home":
+              e.preventDefault();
+              card.scrollTop = 0;
+              return;
+            case "End":
+              e.preventDefault();
+              card.scrollTop = card.scrollHeight;
+              return;
+            default:
+              return;
+          }
+          e.preventDefault();
+          card.scrollBy({ top: delta });
+        }}
+        className="fixed top-0 left-0 h-px w-px opacity-0 pointer-events-none"
+      />
       <div className="flex-1 min-h-0 rounded-2xl border border-stone-200/80 bg-white shadow-sm overflow-y-auto p-4 space-y-3">
         {(job.running || job.done) && (
           <div
@@ -421,15 +704,80 @@ export default function ImportView({
           </button>
           <button
             onClick={start}
-            disabled={job.running || !path || !sourceReady}
-            title={!sourceReady ? sourceHint() : undefined}
+            disabled={job.running || !sourceReady || stagedPending || (staged.length === 0 && !path)}
+            title={
+              !sourceReady
+                ? sourceHint()
+                : stagedPending
+                  ? "图片缩略图还在准备中，请稍候…"
+                  : staged.length > 0
+                    ? `导入暂存的 ${staged.length} 张图片`
+                    : undefined
+            }
             className="px-4 py-2 rounded bg-blue-600 text-white text-sm hover:bg-blue-500 disabled:opacity-50"
           >
             {job.running ? "导入中…" : "开始导入"}
           </button>
         </div>
-        <div className="rounded-lg border-2 border-dashed border-stone-200 px-3 py-2.5 text-xs text-stone-400 text-center select-none">
-          也可以直接粘贴截图导入：复制屏幕截图后，在本页任意位置按 ⌘V / Ctrl+V（支持一次粘贴多页，来源选项同上）
+        <div
+          className={`rounded-lg border-2 border-dashed px-3 py-2.5 text-xs select-none transition-colors ${
+            dragActive ? "border-blue-400 bg-blue-50 text-blue-600" : "border-stone-200 text-stone-400"
+          }`}
+        >
+          {staged.length === 0 ? (
+            <div className="text-center">
+              {dragActive
+                ? "松开鼠标，把图片加入待导入列表"
+                : "也可以直接粘贴截图或把图片拖到这里：⌘V / Ctrl+V 可多次添加，缩略图都准备好后点「开始导入」（来源选项同上）"}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-stone-500">
+                  已暂存 <b className="text-stone-700">{staged.length}</b> 张图片
+                  {stagedPending ? "，缩略图准备中…" : "，可继续粘贴或拖入，确认后点「开始导入」"}
+                </span>
+                <button
+                  onClick={() => setStaged([])}
+                  className="ml-auto px-1.5 py-0.5 rounded border border-stone-300 text-stone-500 hover:bg-stone-100 text-[11px]"
+                >
+                  清空
+                </button>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2 max-h-60 overflow-y-auto">
+                {staged.map((s, i) => (
+                  <div
+                    key={s.id}
+                    title={s.name}
+                    className="relative rounded-md border border-stone-200 bg-stone-50 overflow-hidden"
+                  >
+                    <div className="h-20 flex items-center justify-center">
+                      {s.b64 ? (
+                        <img
+                          src={`data:${s.mime};base64,${s.b64}`}
+                          alt={s.name}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="inline-block w-5 h-5 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+                      )}
+                    </div>
+                    <span className="absolute left-1 top-1 rounded bg-stone-800/70 text-white text-[10px] px-1">
+                      {i + 1}
+                    </span>
+                    <button
+                      onClick={() => setStaged((prev) => prev.filter((x) => x.id !== s.id))}
+                      title="移除这张图片"
+                      className="absolute right-1 top-1 w-5 h-5 leading-5 rounded-full bg-stone-800/70 text-white text-xs hover:bg-red-500"
+                    >
+                      ×
+                    </button>
+                    <div className="truncate px-1 pb-0.5 text-[10px] text-stone-400 text-center">{s.name}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="text-sm text-stone-500 shrink-0">

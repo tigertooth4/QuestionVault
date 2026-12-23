@@ -405,6 +405,8 @@ export const api = {
     invoke<string>("import_start", { path, pageRanges, screenExercises, chapters, source, sourceDetail, byStructure, byVaultChapters, skipExamples }),
   importPaste: (images: { b64: string; ext: string }[], screenExercises?: boolean, chapters?: string[], source?: string, sourceDetail?: string, skipExamples?: boolean) =>
     invoke<string>("import_paste", { images, screenExercises, chapters, source, sourceDetail, skipExamples }),
+  /** 拖拽图片到导入页：按文件路径读出 base64（只接受 png / jpeg / webp / gif，单张 ≤30MB） */
+  readImageFile: (path: string) => invoke<{ b64: string; ext: string; name: string }>("read_image_file", { path }),
   importCancel: () => invoke<void>("import_cancel"),
   importPause: () => invoke<void>("import_pause"),
   importResume: () => invoke<void>("import_resume"),

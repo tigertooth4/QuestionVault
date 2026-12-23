@@ -5,7 +5,23 @@
 - 应用代码：MIT 开源（可分享）
 - 题库数据：完全是用户的本地文件夹（可私有、可用 git 管理）
 
-## 当前版本：v0.48.9
+## 当前版本：v0.48.10
+
+### v0.48.10（2026-12-23）修复导入页粘贴截图/拖入暂存 + 列表卡片公式截断
+- **根因**：macOS 的 WKWebView 只在**可编辑元素聚焦**时才派发 `paste` 事件。此前 `onPaste` 挂在导入页普通 div 上：没点进输入框时按 ⌘V 浏览器根本不产生事件；点过勾选框 / 空白处后（Safari 会把焦点掉到 body）也一样，所以提示语说“在本页任意位置按 ⌘V”，实际只有光标在输入框里时才有反应
+- **修复**：导入页激活时用一个 1px 不可见的 textarea 当“粘贴承接器”持有焦点（`active` 由 App 按 `module === "import" && importTab === "import"` 传入；`pointer: coarse` 触屏不启用，避免 iPad 聚焦可编辑元素弹软键盘），所有 ⌘V 的 `paste` 事件经它冒泡到原有 `onPasteImages`；点输入框 / 下拉框聚焦照常归它们，`mouseup` 后再把焦点还给承接器（不抢正在编辑的输入框、`select` / 链接与文字选区）；承接器里空格 / 方向键 / PageUp/Down / Home/End 改为滚动导入页卡片，键盘滚动不退化
+- **兼容**：图片取自 `clipboardData.items` 的 `image/*` 文件，`items` 拿不到时回退 `clipboardData.files`；`png / jpeg(jpg) / webp / gif` 直传后端，macOS 剪贴板的 `image/tiff` 等后端不接受的格式用 canvas 转 PNG 再传（此前直接拿 MIME 子串当扩展名，`image/jpeg` 变 `jpeg`、`image/tiff` 会被后端拒绝）；纯文本粘贴不受影响
+- **暂存流程**：⌘V / Ctrl+V 或把图片文件拖进导入页后不再立刻启动导入，而是在提示框里显示缩略图；可继续粘贴/拖入累加（最多 64 张，每张可 × 移除或「清空」），缩略图全部就绪前「开始导入」置灰，全部就绪后点它才把暂存的图片一次送入 `import_paste`
+- **拖入图片**：新增 Tauri 命令 `read_image_file`（`src-tauri/src/commands.rs`，桌面/iOS 两份 invoke 列表均注册）按路径读 png / jpeg / webp / gif（单张 ≤30MB，与 `import_paste` 一致）成 base64；前端监听 `getCurrentWebview().onDragDropEvent`（仅导入页激活时）识别拖入并转成暂存项，非图片文件忽略并提示，另有 HTML5 drag/drop 兜底
+- 来源校验移到点「开始导入」时：未选来源也可以先粘贴/拖入暂存，开始按钮禁用并悬停提示缺什么
+- 验证：`npm run typecheck`、`npx vitest run src/lib/clipboardImages.test.ts`（8 个用例）、`npm run build` 通过；根因依赖 WKWebView 焦点行为，本轮未做桌面真机实测
+- 新增：`src/lib/clipboardImages.ts`（`imageFilesFromClipboard` / `imageExtFromMime` / `isTextEditable`）与单测 `src/lib/clipboardImages.test.ts`
+- 验证（暂存 / 拖入改动）：`npm run typecheck`、`npx vitest run src/lib`（20 个用例）、`npm run build`、`cargo check` 通过；`npx tauri build --bundles app` 重新打包成功（`target/release/bundle/macos/QuestionVault.app`）；拖放与缩略图交互尚未人工实测
+
+**列表卡片公式截断**
+- **根因**：列表用的 `QuestionSummary.body` 在 Rust 侧截到 400 字，旧逻辑只检查 `$` 是否成对。若截断点落在 `\[…\]`（本用例是 `\(…\)` 与 `$…$` 都成对、之后开始一段 `\[ \Omega_{n}(a)=…`）中间，`\[` 没有对应的 `\]`，卡片（`Markdown lite`）整段公式退化成原文；右侧详情读的是完整正文所以正常
+- **修复**：`core/src/db.rs` 的 `row_to_summary` 改用 `pipeline::truncate_math_safe`（覆盖 `$…$`、`$$…$$`、`\(…\)`、`\[…\]` 四种定界符），把未闭合的公式连同开定界符一并截掉；答案标记前的 400 字上限不变
+- 验证：`cargo test -p quizvault-core list_body_truncation` 两个用例通过（含新增 `list_body_truncation_drops_unclosed_bracket_math` 复现 MA 题库 `01a24556`）
 
 ### v0.48.9（2026-12-16）助手悬浮抽屉桌面/iPad 统一 + 三缘把手与尺寸记忆
 - **桌面统一悬浮**：桌面端助手抽屉改与 iPad 同款绝对定位覆盖层，不再挤占各栏；移除旧流式 5px 拖拽列与按钮列宽补偿
@@ -1622,13 +1638,8 @@ updated: 2026-10-15
 **为什么 LLM 走 API key 而不是 MCP？**
 
 - 批量导入管线要的是稳定的 JSON 输出、可预期的成本、可断点重跑——OpenAI 兼容协议 + JSON mode 是最稳的路径，各家模型都能接。
-- MCP 适合**应用内对话式助手**（模型调用题库的检索/组卷工具，如"帮我出 3 道变式"），后续版本在应用层接入，与本管线共享同一份 QuestionDraft 数据结构。
-- 两者不互斥：管线用 API key，助手用 MCP。
-- v0.32.0 更新：助手已落地为**进程内 agent 循环**（core/agent.rs，OpenAI tools 协议，不走 MCP）。
-  重新评估的结论：应用内助手走 MCP 是负优化——工具逻辑强耦合 vault 锁/索引/git 快照，
-  拆成独立进程只增加序列化开销与一致性风险；MCP 对本项目真正合适的角色是
-  「题库作为 MCP server 供外部 agent（Claude Desktop 等）使用」，该方向已搁置，
-  工具层已按纯 core 函数 + 可序列化设计，将来包 MCP 适配层是低成本增量。
+- 应用内对话式助手（v0.32.0 落地）最终是**进程内 agent 循环**（core/agent.rs，OpenAI tools 协议，依然走 API key，不走 MCP），与管线共享同一份 QuestionDraft 数据结构。此前曾规划“管线用 API key，助手用 MCP”，重新评估后修改结论：应用内助手走 MCP 是负优化——工具逻辑强耦合 vault 锁/索引/git 快照，拆成独立进程只增加序列化开销与一致性风险。
+- MCP 对本项目真正合适的角色是「题库作为 MCP server 供外部 agent（Claude Desktop 等）使用」，该方向已搁置；工具层已按纯 core 函数 + 可序列化设计，将来包 MCP 适配层是低成本增量。
 
 **为什么每题一个文件夹而不是单文件？**
 
@@ -1644,7 +1655,7 @@ SQLite FTS5 自带 unicode61 对中文按"整段连续汉字"建词，单字检�
 
 ## 路线图
 
-- [ ] 双向同步（Zotero 式：同步单元 = 题目文件 + 版本号，索引不参与）
+- [x] 双向同步（Zotero 式：同步单元 = 题目文件 + 版本号，索引不参与）—— v0.44.0 已落地 WebDAV 双向同步（桌面 / iPad / iPhone 共用 core 同步引擎：push/pull、mtime 新者胜、断点续传、每日校验）
 - [x] OCR 三模式（云服务 / 本地 sidecar / 视觉大模型）
 - [x] LaTeX 源码导入（tikzpicture → ```tikz 块；`\includegraphics` 源图提取 TODO）
 - [x] 题库智能助手（v0.32.0 一期只读 agent；二期计划式批量改写、三期文件操作、四期可选 Python 工具）

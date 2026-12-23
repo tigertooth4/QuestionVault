@@ -1128,6 +1128,51 @@ pub fn import_paste(
     )
 }
 
+/// 拖拽进导入页的一张图片：文件路径读出的 base64、规范化扩展名与文件名。
+#[derive(serde::Serialize)]
+pub struct DroppedImageFile {
+    pub b64: String,
+    pub ext: String,
+    pub name: String,
+}
+
+/// 拖动图片到导入页：按路径读取图片文件（只收 png / jpeg / webp / gif），
+/// 交给前端暂存为缩略图；真正导入仍走 import_paste。
+#[tauri::command(async)]
+pub fn read_image_file(path: String) -> Result<DroppedImageFile, String> {
+    use base64::Engine;
+    let p = PathBuf::from(&path);
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    let ext = match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "png",
+        Some("jpg") | Some("jpeg") => "jpeg",
+        Some("webp") => "webp",
+        Some("gif") => "gif",
+        _ => return Err(format!("只支持图片文件（png / jpeg / webp / gif）：{name}")),
+    };
+    let meta = fs::metadata(&p).map_err(|e| format!("无法读取图片 {name}：{e}"))?;
+    if !meta.is_file() {
+        return Err(format!("不是图片文件：{name}"));
+    }
+    if meta.len() > 30 * 1024 * 1024 {
+        return Err(format!("图片 {name} 超过 30MB"));
+    }
+    let bytes = fs::read(&p).map_err(|e| format!("无法读取图片 {name}：{e}"))?;
+    Ok(DroppedImageFile {
+        b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        ext: ext.to_string(),
+        name,
+    })
+}
+
 /// 中断正在运行的导入任务（页/题粒度上尽快停止，中断前的成果保留在待确认队列）。
 /// 暂停中点中断会先解除暂停，让管线的等待循环看到中断信号。
 #[tauri::command(async)]
